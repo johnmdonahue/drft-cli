@@ -184,6 +184,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 "Never widen an empty scoped lock.",
                 "Resolves the complete batch before writing.",
                 "Concurrent locks take turns on macOS and Linux; a run that finds .drft still held after 30 seconds exits without writing.",
+                "Refuses to replace another run's claim on current content with an older snapshot.",
                 "Refuses a scoped merge into an unreadable baseline.",
                 "A missing or file-now-directory operand may drop its stale entry.",
                 "Whole-graph locking rebuilds the complete baseline and reports dropped entries.",

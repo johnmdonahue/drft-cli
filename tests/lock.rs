@@ -1148,3 +1148,182 @@ fn an_unlockable_state_directory_still_locks_and_says_it_is_unserialized() {
     let stdout = check(root);
     assert!(!stdout.contains("stale-node]: a.md"), "got: {stdout}");
 }
+
+/// Run `drft lock <args>` while this test holds the writer lock. Once drft says
+/// it is waiting, call `meanwhile`, standing in for whatever another writer did
+/// after this run's snapshot. Then release the lock and return the exit status
+/// and stderr.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_after_a_held_writer(
+    root: &std::path::Path,
+    args: &[&str],
+    meanwhile: impl FnOnce(),
+) -> (std::process::ExitStatus, String) {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let held = open(
+        root.join(".drft"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let mut child = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (announced, waiting) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut lines = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("waiting for another `drft lock`") {
+                let _ = announced.send(true);
+            }
+            lines.push(line);
+        }
+        let _ = announced.send(false);
+        lines.join("\n")
+    });
+    let did_wait = waiting
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or(false);
+    if !did_wait {
+        drop(held);
+        let _ = child.wait();
+        panic!(
+            "drft lock must wait for the held writer lock, stderr={:?}",
+            reader.join().unwrap()
+        );
+    }
+    meanwhile();
+    let _ = flock(&held, FlockOperation::Unlock);
+    drop(held);
+    let status = child.wait().unwrap();
+    (status, reader.join().unwrap())
+}
+
+/// Run a real `drft lock` for `args` against the current tree, keep the
+/// lockfile it writes, and put the previous lockfile back.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lockfile_after(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let lockfile = common::lock_path(root);
+    let before = fs::read(&lockfile).unwrap();
+    let output = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let after = fs::read(&lockfile).unwrap();
+    fs::write(&lockfile, before).unwrap();
+    after
+}
+
+/// A lock whose snapshot predates another run's lock of the same file's current
+/// content refuses, rather than replacing that claim with its older one (#182).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_snapshot_refuses_to_replace_a_newer_claim_on_the_same_file() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    lock_all(root);
+
+    // The other run will have locked a.md at v2.
+    fs::write(root.join("a.md"), "# A v2\n").unwrap();
+    let theirs = lockfile_after(root, &["a.md"]);
+    // This run snapshots v1.
+    fs::write(root.join("a.md"), "# A v1\n").unwrap();
+
+    let lockfile = common::lock_path(root);
+    let (status, stderr) = lock_after_a_held_writer(root, &["a.md"], || {
+        fs::write(root.join("a.md"), "# A v2\n").unwrap();
+        fs::write(&lockfile, &theirs).unwrap();
+    });
+
+    assert_eq!(status.code(), Some(2), "stderr={stderr}");
+    assert!(
+        stderr.contains("recorded the current content of a.md"),
+        "stderr={stderr}"
+    );
+    assert_eq!(
+        fs::read(&lockfile).unwrap(),
+        theirs,
+        "the newer claim must stand"
+    );
+    let stdout = check(root);
+    assert!(!stdout.contains("stale-node]: a.md"), "got: {stdout}");
+}
+
+/// A whole-graph lock whose snapshot predates a file never drops another run's
+/// claim on that file once it exists (#182).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_whole_graph_snapshot_refuses_to_drop_a_newer_claim() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    lock_all(root);
+
+    // The other run will have locked z.md, created after this run's snapshot.
+    fs::write(root.join("z.md"), "# Z\n").unwrap();
+    let theirs = lockfile_after(root, &["z.md"]);
+    fs::remove_file(root.join("z.md")).unwrap();
+
+    let lockfile = common::lock_path(root);
+    let (status, stderr) = lock_after_a_held_writer(root, &["--all"], || {
+        fs::write(root.join("z.md"), "# Z\n").unwrap();
+        fs::write(&lockfile, &theirs).unwrap();
+    });
+
+    assert_eq!(status.code(), Some(2), "stderr={stderr}");
+    assert!(
+        stderr.contains("recorded the current content of z.md"),
+        "stderr={stderr}"
+    );
+    assert_eq!(
+        fs::read(&lockfile).unwrap(),
+        theirs,
+        "the newer claim must stand"
+    );
+}
+
+/// Adding an edge to a file whose content is already locked is not a conflict:
+/// both entries describe the file as it is, and the run records its own.
+#[test]
+fn a_new_edge_on_locked_content_is_recorded_without_a_conflict() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        common::config_path(root),
+        "[graphs.md]\nparser = \"markdown\"\nfiles = [\"**/*.md\"]\n",
+    )
+    .unwrap();
+    fs::write(root.join("a.md"), "---\nsources: [b.md]\n---\n# A\n").unwrap();
+    fs::write(root.join("b.md"), "# B\n").unwrap();
+    lock_all(root);
+
+    // A frontmatter graph now draws a.md → b.md over unchanged content.
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    let output = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock", "a.md"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let lock =
+        drft::lock::Lock::from_toml(&fs::read_to_string(common::lock_path(root)).unwrap()).unwrap();
+    assert!(
+        lock.nodes["a.md"].edges.contains_key("b.md"),
+        "the new edge must be recorded: {lock:?}"
+    );
+}

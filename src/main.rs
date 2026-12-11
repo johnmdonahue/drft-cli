@@ -652,6 +652,9 @@ fn run_lock(
     let hints = &mut *context.hints;
     let invocation = &mut *context.invocation;
     // Clap's required scope group and conflict reject ambiguous scopes before dispatch.
+    // The baseline as it stands before the snapshot. Any entry that differs from
+    // it under the writer lock was written by another run during this one (#182).
+    let start = lock::read_quiet(graph_root);
     let mut build_findings = Vec::new();
     let set = graphs::build_set(graph_root, config, hints, &mut build_findings);
     invocation.observe_findings(FindingCoverage::ConstructionDiagnostics, &build_findings);
@@ -717,6 +720,20 @@ fn run_lock(
                 .at(layout::LOCK_FILE)
                 .with_next("compare against the previous lockfile in version control"),
             );
+        }
+        if let Some(existing) = &previous {
+            let paths: std::collections::BTreeSet<&str> = existing
+                .nodes
+                .keys()
+                .chain(snapshot.nodes.keys())
+                .map(String::as_str)
+                .collect();
+            refuse_superseded(lock::superseded(
+                graph_root,
+                start.as_ref(),
+                existing,
+                paths.into_iter().map(|p| (p, snapshot.nodes.get(p))),
+            ))?;
         }
         // `--all` is the rebuild: afterwards the file reflects the tree. So it
         // writes whenever there is something to record, and also whenever a
@@ -798,6 +815,12 @@ fn run_lock(
             );
         }
     }
+    refuse_superseded(lock::superseded(
+        graph_root,
+        start.as_ref(),
+        &existing,
+        nodes.iter().map(|n| (n.as_str(), snapshot.nodes.get(n))),
+    ))?;
 
     // Make the lockfile reflect each named path's current state: re-snapshot a node
     // that carries content, and drop the entry for anything that no longer does —
@@ -892,6 +915,23 @@ fn run_lock(
     drop(writer);
     report_lock(format, all, &locked, &dropped, hints, invocation)?;
     Ok(ExitStatus::Success.code())
+}
+
+/// Stop a lock whose snapshot is older than a claim another run has already
+/// recorded for the current content (#182). Nothing is written. Writing would
+/// replace that run's claim about the current content with this run's older
+/// observation, so its report of success would no longer hold.
+fn refuse_superseded(paths: Vec<String>) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = paths.iter().map(|p| drft::util::one_line(p)).collect();
+    anyhow::bail!(
+        "another `drft lock` recorded the current content of {} after this run read it, \
+         so this run wrote nothing: its snapshot is older. Review the current content, \
+         then run this lock again.",
+        named.join(", ")
+    );
 }
 
 /// Report what a lock actually wrote.

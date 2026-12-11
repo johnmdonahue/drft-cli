@@ -309,6 +309,95 @@ pub fn lock_writer(
     Ok(WriterLock { _private: () })
 }
 
+/// The paths among `writes` where this run would overwrite a newer claim. Each
+/// write pairs a path with the entry this run took from its snapshot, or `None`
+/// for a drop. `start` is the baseline as read before the snapshot was taken,
+/// and `baseline` is the baseline read under the writer lock.
+///
+/// The snapshot is taken before the writer lock, so another run can lock a path
+/// between this run's snapshot and its write. A path conflicts only when all
+/// three hold:
+///
+/// - its baseline entry changed after this run started, so another run wrote it;
+/// - that entry describes the file as it is on disk now;
+/// - this run's entry does not.
+///
+/// Then the other run's claim is about the current content, and writing would
+/// replace it with an older observation. Every other difference is left to the
+/// write. An entry nobody touched during the run is this run's to replace, for
+/// example a whole-graph rebuild dropping a newly ignored file. An edit that
+/// nobody locked still records this run's snapshot, and `check` reports it
+/// stale. When both entries describe the disk, they are the same content seen
+/// with different edges, and the run records its own.
+pub fn superseded<'a>(
+    root: &Path,
+    start: Option<&Lock>,
+    baseline: &Lock,
+    writes: impl IntoIterator<Item = (&'a str, Option<&'a LockedNode>)>,
+) -> Vec<String> {
+    let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+    superseded_by(start, baseline, writes, &mut |path: &str| {
+        disk.entry(path.to_string())
+            .or_insert_with(|| current_hash(root, path))
+            .clone()
+    })
+}
+
+fn superseded_by<'a>(
+    start: Option<&Lock>,
+    baseline: &Lock,
+    writes: impl IntoIterator<Item = (&'a str, Option<&'a LockedNode>)>,
+    current: &mut impl FnMut(&str) -> Option<String>,
+) -> Vec<String> {
+    fn describes_disk(
+        path: &str,
+        entry: &LockedNode,
+        current: &mut impl FnMut(&str) -> Option<String>,
+    ) -> bool {
+        entry.hash == current(path) && entry.edges.iter().all(|(t, h)| *h == current(t))
+    }
+    let mut found: Vec<String> = Vec::new();
+    for (path, ours) in writes {
+        let Some(theirs) = baseline.nodes.get(path) else {
+            continue;
+        };
+        let written_since_start = start.and_then(|s| s.nodes.get(path)) != Some(theirs);
+        if !written_since_start || ours == Some(theirs) || !describes_disk(path, theirs, current) {
+            continue;
+        }
+        let ours_current = match ours {
+            Some(ours) => describes_disk(path, ours, current),
+            // A drop is current when no content remains to describe.
+            None => current(path).is_none(),
+        };
+        if !ours_current && !found.iter().any(|p| p == path) {
+            found.push(path.to_string());
+        }
+    }
+    found
+}
+
+/// Hash `path` as the graph build does: a regular file's bytes, and `None` for
+/// anything else (missing, a directory, a symlink, unreadable). A path that is
+/// not a plain relative path inside the root (an external URL target, or one
+/// that leaves the root) is never read.
+fn current_hash(root: &Path, path: &str) -> Option<String> {
+    let relative = Path::new(path);
+    if !relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let full = root.join(relative);
+    if !std::fs::symlink_metadata(&full).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read(&full)
+        .ok()
+        .map(|bytes| crate::util::hash_bytes(&bytes))
+}
+
 /// Write `.drft/lock.toml` atomically (temp file + rename), under the writer
 /// lock taken before the baseline it merges into was read.
 pub fn write(root: &Path, lock: &Lock, _writer: &WriterLock) -> Result<()> {
@@ -568,5 +657,129 @@ mod tests {
             reacquired.is_ok_and(|lock| lock._held.is_some()) && hints.is_empty(),
             "dropping the guard must release the lock while a child still holds a copy"
         );
+    }
+
+    fn entry(hash: Option<&str>, edges: &[(&str, Option<&str>)]) -> LockedNode {
+        LockedNode {
+            hash: hash.map(str::to_string),
+            edges: edges
+                .iter()
+                .map(|(t, h)| (t.to_string(), h.map(str::to_string)))
+                .collect(),
+        }
+    }
+
+    fn baseline(rows: &[(&str, LockedNode)]) -> Lock {
+        Lock {
+            nodes: rows
+                .iter()
+                .map(|(p, e)| (p.to_string(), e.clone()))
+                .collect(),
+        }
+    }
+
+    /// Decide each case against a fixed picture of the disk. `start` is the
+    /// baseline before this run's snapshot; `base` is the one under the lock.
+    fn decide(
+        start: &Lock,
+        base: &Lock,
+        writes: &[(&str, Option<LockedNode>)],
+        disk: &[(&str, &str)],
+    ) -> Vec<String> {
+        let disk: BTreeMap<&str, &str> = disk.iter().copied().collect();
+        superseded_by(
+            Some(start),
+            base,
+            writes.iter().map(|(p, e)| (*p, e.as_ref())),
+            &mut |p: &str| disk.get(p).map(|h| h.to_string()),
+        )
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_a_claim_on_the_current_content() {
+        // This run read v1; another run then locked a.md at its current v2.
+        let start = baseline(&[("a.md", entry(Some("v0"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("v2"), &[]))]);
+        let ours = Some(entry(Some("v1"), &[]));
+        assert_eq!(
+            decide(&start, &base, &[("a.md", ours.clone())], &[("a.md", "v2")]),
+            ["a.md"]
+        );
+
+        // Nobody locked the later edit: this run's older snapshot is still written,
+        // and `check` reports it stale.
+        assert!(decide(&start, &start, &[("a.md", ours.clone())], &[("a.md", "v2")]).is_empty());
+
+        // Another run locked v2, but a.md moved on to v3: its claim is no longer
+        // about the current content, so this run's write stands.
+        assert!(decide(&start, &base, &[("a.md", ours)], &[("a.md", "v3")]).is_empty());
+    }
+
+    #[test]
+    fn a_target_locked_newer_counts_as_a_newer_claim_on_its_declarer() {
+        let start = baseline(&[("summary.md", entry(Some("s"), &[("source.md", Some("v0"))]))]);
+        let base = baseline(&[("summary.md", entry(Some("s"), &[("source.md", Some("v2"))]))]);
+        let ours = Some(entry(Some("s"), &[("source.md", Some("v1"))]));
+        let disk = [("summary.md", "s"), ("source.md", "v2")];
+        assert_eq!(
+            decide(&start, &base, &[("summary.md", ours)], &disk),
+            ["summary.md"]
+        );
+    }
+
+    #[test]
+    fn two_current_entries_for_the_same_content_are_not_a_conflict() {
+        // Another run locked a.md under a configuration that draws no edge; this
+        // run's configuration draws one. Both entries describe the disk.
+        let start = baseline(&[("a.md", entry(Some("old"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("a"), &[]))]);
+        let ours = Some(entry(Some("a"), &[("b.md", Some("b"))]));
+        let disk = [("a.md", "a"), ("b.md", "b")];
+        assert!(decide(&start, &base, &[("a.md", ours)], &disk).is_empty());
+    }
+
+    #[test]
+    fn a_drop_never_removes_a_claim_on_a_file_that_exists_again() {
+        // This run saw z.md gone; another run locked it after it came back.
+        let start = Lock::default();
+        let base = baseline(&[("z.md", entry(Some("z"), &[]))]);
+        assert_eq!(
+            decide(&start, &base, &[("z.md", None)], &[("z.md", "z")]),
+            ["z.md"]
+        );
+        // Still gone: the drop is a reviewed deletion.
+        assert!(decide(&start, &base, &[("z.md", None)], &[]).is_empty());
+    }
+
+    #[test]
+    fn an_entry_untouched_during_the_run_is_this_runs_to_replace() {
+        // A rebuild drops a newly ignored file whose old entry still matches the disk.
+        let start = baseline(&[("b.md", entry(Some("b"), &[]))]);
+        assert!(decide(&start, &start, &[("b.md", None)], &[("b.md", "b")]).is_empty());
+    }
+
+    /// `current_hash` must agree with the graph build, which records no hash for
+    /// a target outside the root. Reading such a file would make a declarer that
+    /// links outside the root never match its own entry, so the #182 check
+    /// would silently never fire for it.
+    #[test]
+    fn current_hash_sees_only_what_the_graph_hashes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        std::fs::write(dir.path().join("outside.md"), "secret").unwrap();
+        assert_eq!(
+            current_hash(&root, "a.md"),
+            Some(crate::util::hash_bytes(b"a"))
+        );
+        assert_eq!(current_hash(&root, "../outside.md"), None);
+        let absolute = dir.path().join("outside.md");
+        assert_eq!(current_hash(&root, absolute.to_str().unwrap()), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("a.md"), root.join("link.md")).unwrap();
+            assert_eq!(current_hash(&root, "link.md"), None);
+        }
     }
 }
