@@ -358,18 +358,19 @@ fn superseded_by<'a>(
         if theirs == before || theirs == ours {
             continue;
         }
+        // An entry with no content hash (a symlink) carries nothing that shows
+        // its edges are still the ones on disk, so it is never current.
+        //
         // A target this run recorded without a hash (missing, a directory, an
-        // ignored file, anything outside the graph) still matches when it has no
-        // content now, or when the other run's entry records it without a hash
-        // too: both runs then saw it the same way. A target that gained content
-        // the other run recorded makes this run's view stale.
-        let theirs_unhashed =
-            |target: &str| theirs.is_some_and(|t| t.edges.get(target) == Some(&None));
+        // ignored file, anything outside the graph) is not read from disk: its
+        // bytes are not the graph's. It is stale only when the other run
+        // recorded a hash for it, meaning that run saw content this run did not.
         let ours_current = ours.is_some_and(|entry| {
-            entry.hash == current(path)
+            entry.hash.is_some()
+                && entry.hash == current(path)
                 && entry.edges.iter().all(|(target, hash)| match hash {
                     Some(_) => *hash == current(target),
-                    None => theirs_unhashed(target) || current(target).is_none(),
+                    None => theirs.is_none_or(|t| t.edges.get(target).is_none_or(Option::is_none)),
                 })
         });
         if !ours_current && !found.iter().any(|p| p == path) {
@@ -381,7 +382,7 @@ fn superseded_by<'a>(
 
 /// Hash `path` as the graph build does: a regular file's bytes, and `None` for
 /// anything else (missing, a directory, a symlink, unreadable). Callers pass only
-/// paths this run's graph hashed or declared, which are relative to the root.
+/// paths this run's graph hashed, which are root-relative file nodes.
 fn current_hash(root: &Path, path: &str) -> Option<String> {
     let full = root.join(path);
     if !std::fs::symlink_metadata(&full).ok()?.is_file() {
@@ -752,10 +753,30 @@ mod tests {
         let disk = [("a.md", "a"), ("b.md", "b"), ("ignored.md", "i")];
         assert!(decide(&start, &base, &[("a.md", ours.clone())], &disk).is_empty());
 
-        // A target that is still missing matches whatever the other run recorded.
-        let base = baseline(&[("a.md", entry(Some("a"), &[]))]);
+        // The other run's entry has no such edge (it locked a different version
+        // of a.md that has since been undone). A target nobody hashed is not
+        // read, so the existing ignored file cannot make this run look stale.
+        let base = baseline(&[("a.md", entry(Some("a2"), &[]))]);
+        assert!(decide(&start, &base, &[("a.md", ours.clone())], &disk).is_empty());
+
+        // The other run dropped a.md, and it is back unchanged. Nothing it
+        // recorded hashed the ignored target, so this run's entry is current.
+        assert!(decide(&start, &Lock::default(), &[("a.md", ours)], &disk).is_empty());
+    }
+
+    #[test]
+    fn an_entry_without_a_content_hash_is_never_current() {
+        // A symlink retargeted from a.md to b.md, and locked by another run. This
+        // run's entry still links a.md, whose hash matches, but nothing shows the
+        // link itself still points there.
+        let start = baseline(&[("link.md", entry(None, &[("a.md", Some("a"))]))]);
+        let base = baseline(&[("link.md", entry(None, &[("b.md", Some("b"))]))]);
+        let ours = Some(entry(None, &[("a.md", Some("a"))]));
         let disk = [("a.md", "a"), ("b.md", "b")];
-        assert!(decide(&start, &base, &[("a.md", ours)], &disk).is_empty());
+        assert_eq!(
+            decide(&start, &base, &[("link.md", ours)], &disk),
+            ["link.md"]
+        );
     }
 
     #[test]

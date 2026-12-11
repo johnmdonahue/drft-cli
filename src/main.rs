@@ -918,7 +918,7 @@ fn run_lock(
 }
 
 /// Stop a lock when another run wrote an entry it would change while it was
-/// reading files, and its own snapshot of that entry no longer matches the disk
+/// reading files, and what this run read of that entry is no longer current
 /// (#182). Nothing is written. Writing would replace the other run's claim with
 /// an observation that is not current, so its report of success would no
 /// longer hold.
