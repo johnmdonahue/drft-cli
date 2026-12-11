@@ -211,7 +211,7 @@ const WRITER_POLL: Duration = Duration::from_millis(20);
 /// Holding this across the read and the write makes them take turns. [`write`]
 /// borrows it, which rules out a lock dropped the moment it is taken
 /// (`let _ = ...`); it cannot tell a lock taken too late, after the baseline was
-/// read, and the concurrency test in `tests/lock.rs` is what pins that.
+/// read. The concurrency test in `tests/lock.rs` pins that for scoped locks.
 #[must_use = "the writer lock is released as soon as this value is dropped"]
 pub struct WriterLock {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -541,5 +541,31 @@ mod tests {
             .expect("dropping the holder must release the lock");
         assert_eq!(waits, 1, "an uncontended lock does not announce a wait");
         assert!(hints.is_empty());
+    }
+
+    /// A child forked while the lock is held shares its open-file description,
+    /// so closing the guard's descriptor alone would leave the lock held until
+    /// that child exits. A duplicate without `CLOEXEC` stands in for the copy
+    /// such a child keeps.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn dropping_the_writer_lock_releases_it_while_a_child_shares_the_descriptor() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(layout::STATE_DIR)).unwrap();
+        let held = writer(dir.path());
+        let shared = rustix::io::dup(held._held.as_ref().unwrap()).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        drop(shared);
+        drop(held);
+        let reacquired = lock_writer(dir.path(), Duration::ZERO, || {}, &mut Hints::default());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            reacquired.is_ok(),
+            "dropping the guard must release the lock while a child still holds a copy"
+        );
     }
 }
