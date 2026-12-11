@@ -993,3 +993,158 @@ fn locking_a_path_with_nothing_to_snapshot_says_why() {
         "a zero-node lock must say why: stderr={stderr:?}"
     );
 }
+
+/// A lock that finds another writer holding `.drft` waits for it, then merges
+/// into the baseline that writer left rather than the one it would have read
+/// first. Two scoped locks naming different files used to both report success
+/// while the later rename discarded the earlier one's entry (#130).
+///
+/// The test plays the other writer itself, so the interleaving is fixed rather
+/// than left to the scheduler: it holds the lock, waits for drft to say it is
+/// waiting, swaps in the other writer's result, edits the named file again, and
+/// only then releases.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_waiting_lock_merges_into_the_other_writers_baseline_and_keeps_its_own_snapshot() {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    fs::write(root.join("b.md"), "# B\n").unwrap();
+    lock_all(root);
+    fs::write(root.join("a.md"), "# A reviewed\n").unwrap();
+    fs::write(root.join("b.md"), "# B reviewed\n").unwrap();
+
+    // What the other writer will leave behind: b.md re-locked, a.md still stale.
+    let lockfile = common::lock_path(root);
+    let before = fs::read(&lockfile).unwrap();
+    let output = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock", "b.md"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let theirs = fs::read(&lockfile).unwrap();
+    fs::write(&lockfile, &before).unwrap();
+
+    let held = open(
+        root.join(".drft"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+
+    let mut child = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock", "a.md"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (announced, waiting) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut lines = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("waiting for another `drft lock`") {
+                let _ = announced.send(true);
+            }
+            lines.push(line);
+        }
+        let _ = announced.send(false);
+        lines
+    });
+    // The timeout only stops a hang; the notice, or its absence at exit, decides.
+    let did_wait = waiting
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or(false);
+    if !did_wait {
+        drop(held);
+        let _ = child.wait();
+        panic!(
+            "drft lock must wait for the held writer lock, stderr={:?}",
+            reader.join().unwrap()
+        );
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "a lock announcing a wait must still be waiting"
+    );
+    assert_eq!(
+        fs::read(&lockfile).unwrap(),
+        before,
+        "a waiting lock must not have written"
+    );
+
+    fs::write(&lockfile, &theirs).unwrap();
+    fs::write(root.join("a.md"), "# A edited during the wait\n").unwrap();
+    drop(held);
+
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+
+    let stdout = check(root);
+    assert!(
+        !stdout.contains("stale-node]: b.md"),
+        "the other writer's b.md entry must survive, got: {stdout}"
+    );
+    let locked_a = |bytes: &[u8]| {
+        drft::lock::Lock::from_toml(std::str::from_utf8(bytes).unwrap())
+            .unwrap()
+            .nodes["a.md"]
+            .hash
+            .clone()
+    };
+    assert_ne!(
+        locked_a(&fs::read(&lockfile).unwrap()),
+        locked_a(&theirs),
+        "the waiting lock must have written its own a.md entry"
+    );
+    assert!(
+        stdout.contains("stale-node]: a.md"),
+        "a.md was snapshotted before the wait, so an edit made during it stays unreviewed, got: {stdout}"
+    );
+}
+
+/// A `.drft` that cannot be opened for locking does not stop a lock that can
+/// still write the baseline; the run says its write was unserialized.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_unlockable_state_directory_still_locks_and_says_it_is_unserialized() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        // Root reads a directory whatever its mode, so the open cannot fail here.
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    lock_all(root);
+    fs::write(root.join("a.md"), "# A edited\n").unwrap();
+
+    // Search and write, but not read: the lock's own open fails while
+    // replacing `.drft/lock.toml` still works.
+    let state = root.join(".drft");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o300)).unwrap();
+    let output = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "lock", "a.md"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr:?}");
+    assert!(
+        stderr.contains("hint[unserialized-lock]: .drft"),
+        "stderr={stderr:?}"
+    );
+    let stdout = check(root);
+    assert!(!stdout.contains("stale-node]: a.md"), "got: {stdout}");
+}
