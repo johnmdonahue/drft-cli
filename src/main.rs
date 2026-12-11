@@ -670,8 +670,11 @@ fn run_lock(
         lock::WRITER_WAIT,
         || {
             if matches!(format, OutputFormat::Text) {
-                eprintln!(
-                    "note: waiting for another `drft lock` to finish writing .drft/lock.toml"
+                write_stderr(
+                    format_args!(
+                        "note: waiting for another `drft lock` to finish writing .drft/lock.toml\n"
+                    ),
+                    invocation,
                 );
             }
         },

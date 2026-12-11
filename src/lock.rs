@@ -209,14 +209,28 @@ const WRITER_POLL: Duration = Duration::from_millis(20);
 /// file back. Two of those running at once each read the same baseline, so the
 /// second rename discarded the first one's entries while both reported success.
 /// Holding this across the read and the write makes them take turns. [`write`]
-/// borrows it, so a lock taken and dropped at once (`let _ = ...`) cannot reach
-/// the write.
+/// borrows it, which rules out a lock dropped the moment it is taken
+/// (`let _ = ...`); it cannot tell a lock taken too late, after the baseline was
+/// read, and the concurrency test in `tests/lock.rs` is what pins that.
 #[must_use = "the writer lock is released as soon as this value is dropped"]
 pub struct WriterLock {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     _held: Option<std::os::fd::OwnedFd>,
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     _private: (),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Closing is not enough: a child forked while the lock was held shares
+        // this open-file description until its exec closes the CLOEXEC copy, and
+        // the lock would outlive the guard until then. Drop cannot report an
+        // unlock failure; closing remains the fallback.
+        if let Some(directory) = &self._held {
+            let _ = rustix::fs::flock(directory, rustix::fs::FlockOperation::Unlock);
+        }
+    }
 }
 
 /// Take the writer lock: an exclusive `flock` on the `.drft` directory itself,
@@ -242,7 +256,7 @@ pub fn lock_writer(
             Hint::new(
                 "unserialized-lock",
                 format!(
-                    "could not be locked ({error}), so a concurrent `drft lock` can overwrite this write"
+                    "could not be locked ({error}), so this run is not serialized with other `drft lock` runs"
                 ),
             )
             .at(layout::STATE_DIR)
