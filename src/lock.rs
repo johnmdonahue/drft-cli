@@ -543,10 +543,10 @@ mod tests {
         assert!(hints.is_empty());
     }
 
-    /// A child forked while the lock is held shares its open-file description,
-    /// so closing the guard's descriptor alone would leave the lock held until
-    /// that child exits. A duplicate without `CLOEXEC` stands in for the copy
-    /// such a child keeps.
+    /// A child forked while the lock is held shares its open-file description
+    /// until it execs or exits, so closing the guard's descriptor alone would
+    /// leave the lock held. A duplicate without `CLOEXEC`, inherited by a
+    /// running child, stands in for that copy.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn dropping_the_writer_lock_releases_it_while_a_child_shares_the_descriptor() {
@@ -560,11 +560,12 @@ mod tests {
             .unwrap();
         drop(shared);
         drop(held);
-        let reacquired = lock_writer(dir.path(), Duration::ZERO, || {}, &mut Hints::default());
+        let mut hints = Hints::default();
+        let reacquired = lock_writer(dir.path(), Duration::ZERO, || {}, &mut hints);
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(
-            reacquired.is_ok(),
+            reacquired.is_ok_and(|lock| lock._held.is_some()) && hints.is_empty(),
             "dropping the guard must release the lock while a child still holds a copy"
         );
     }
