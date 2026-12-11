@@ -309,6 +309,91 @@ pub fn lock_writer(
     Ok(WriterLock { _private: () })
 }
 
+/// The paths among `writes` where this run would overwrite a claim another run
+/// recorded while this run was taking its snapshot. Each write pairs a path with
+/// the entry this run took from its snapshot, or `None` for a drop. `start` is
+/// the baseline read before the snapshot was taken; `baseline` is the baseline
+/// read under the writer lock.
+///
+/// The snapshot is taken before the writer lock, so another run can write a
+/// path between this run's snapshot and its write. A path conflicts when all
+/// three hold:
+///
+/// - its entry differs between `start` and `baseline`, so another run wrote,
+///   created, or dropped it during this run;
+/// - this run would write something different;
+/// - this run cannot show its own entry is still current.
+///
+/// Either run may hold the newer observation, and only the disk can say which.
+/// This run's entry is current when it has a content hash that matches the
+/// file, every target it hashed still matches, and the other run recorded no
+/// hash for a target this run saw without one. Otherwise the run refuses rather
+/// than guess. A drop and a symlink entry, which has no content hash, can never
+/// be shown current. A path nobody wrote during the run is this run's to
+/// replace, as before: an edit nobody locked still records the snapshot, and
+/// `check` reports it stale.
+pub fn superseded<'a>(
+    root: &Path,
+    start: Option<&Lock>,
+    baseline: &Lock,
+    writes: impl IntoIterator<Item = (&'a str, Option<&'a LockedNode>)>,
+) -> Vec<String> {
+    let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+    superseded_by(start, baseline, writes, &mut |path: &str| {
+        disk.entry(path.to_string())
+            .or_insert_with(|| current_hash(root, path))
+            .clone()
+    })
+}
+
+fn superseded_by<'a>(
+    start: Option<&Lock>,
+    baseline: &Lock,
+    writes: impl IntoIterator<Item = (&'a str, Option<&'a LockedNode>)>,
+    current: &mut impl FnMut(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (path, ours) in writes {
+        let theirs = baseline.nodes.get(path);
+        let before = start.and_then(|s| s.nodes.get(path));
+        if theirs == before || theirs == ours {
+            continue;
+        }
+        // An entry with no content hash (a symlink) carries nothing that shows
+        // its edges are still the ones on disk, so it is never current.
+        //
+        // A target this run recorded without a hash (missing, a directory, an
+        // ignored file, anything outside the graph) is not read from disk: its
+        // bytes are not the graph's. It is stale only when the other run
+        // recorded a hash for it, meaning that run saw content this run did not.
+        let ours_current = ours.is_some_and(|entry| {
+            entry.hash.is_some()
+                && entry.hash == current(path)
+                && entry.edges.iter().all(|(target, hash)| match hash {
+                    Some(_) => *hash == current(target),
+                    None => theirs.is_none_or(|t| t.edges.get(target).is_none_or(Option::is_none)),
+                })
+        });
+        if !ours_current && !found.iter().any(|p| p == path) {
+            found.push(path.to_string());
+        }
+    }
+    found
+}
+
+/// Hash `path` as the graph build does: a regular file's bytes, and `None` for
+/// anything else (missing, a directory, a symlink, unreadable). Callers pass only
+/// paths this run's graph hashed, which are root-relative file nodes.
+fn current_hash(root: &Path, path: &str) -> Option<String> {
+    let full = root.join(path);
+    if !std::fs::symlink_metadata(&full).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read(&full)
+        .ok()
+        .map(|bytes| crate::util::hash_bytes(&bytes))
+}
+
 /// Write `.drft/lock.toml` atomically (temp file + rename), under the writer
 /// lock taken before the baseline it merges into was read.
 pub fn write(root: &Path, lock: &Lock, _writer: &WriterLock) -> Result<()> {
@@ -568,5 +653,201 @@ mod tests {
             reacquired.is_ok_and(|lock| lock._held.is_some()) && hints.is_empty(),
             "dropping the guard must release the lock while a child still holds a copy"
         );
+    }
+
+    fn entry(hash: Option<&str>, edges: &[(&str, Option<&str>)]) -> LockedNode {
+        LockedNode {
+            hash: hash.map(str::to_string),
+            edges: edges
+                .iter()
+                .map(|(t, h)| (t.to_string(), h.map(str::to_string)))
+                .collect(),
+        }
+    }
+
+    fn baseline(rows: &[(&str, LockedNode)]) -> Lock {
+        Lock {
+            nodes: rows
+                .iter()
+                .map(|(p, e)| (p.to_string(), e.clone()))
+                .collect(),
+        }
+    }
+
+    /// Decide each case against a fixed picture of the disk. `start` is the
+    /// baseline before this run's snapshot; `base` is the one under the lock.
+    fn decide(
+        start: &Lock,
+        base: &Lock,
+        writes: &[(&str, Option<LockedNode>)],
+        disk: &[(&str, &str)],
+    ) -> Vec<String> {
+        let disk: BTreeMap<&str, &str> = disk.iter().copied().collect();
+        superseded_by(
+            Some(start),
+            base,
+            writes.iter().map(|(p, e)| (*p, e.as_ref())),
+            &mut |p: &str| disk.get(p).map(|h| h.to_string()),
+        )
+    }
+
+    #[test]
+    fn a_stale_snapshot_never_replaces_a_claim_written_during_the_run() {
+        // This run read v1; another run then locked a.md at its current v2.
+        let start = baseline(&[("a.md", entry(Some("v0"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("v2"), &[]))]);
+        let ours = Some(entry(Some("v1"), &[]));
+        assert_eq!(
+            decide(&start, &base, &[("a.md", ours.clone())], &[("a.md", "v2")]),
+            ["a.md"]
+        );
+        // The other claim went stale too (a.md is now v3): neither run holds the
+        // current content, so this run still refuses rather than guess.
+        assert_eq!(
+            decide(&start, &base, &[("a.md", ours.clone())], &[("a.md", "v3")]),
+            ["a.md"]
+        );
+        // Nobody locked a.md during the run: the older snapshot is written, and
+        // `check` reports it stale.
+        assert!(decide(&start, &start, &[("a.md", ours)], &[("a.md", "v2")]).is_empty());
+    }
+
+    #[test]
+    fn a_current_snapshot_replaces_an_older_claim_written_during_the_run() {
+        // The other run's snapshot was older than this one's and wrote first.
+        let start = baseline(&[("a.md", entry(Some("v0"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("v1"), &[]))]);
+        let ours = Some(entry(Some("v2"), &[]));
+        assert!(decide(&start, &base, &[("a.md", ours)], &[("a.md", "v2")]).is_empty());
+    }
+
+    #[test]
+    fn a_moved_target_makes_the_declarers_snapshot_stale() {
+        let start = baseline(&[("summary.md", entry(Some("s"), &[("source.md", Some("v0"))]))]);
+        let base = baseline(&[("summary.md", entry(Some("s"), &[("source.md", Some("v2"))]))]);
+        let ours = Some(entry(Some("s"), &[("source.md", Some("v1"))]));
+        let disk = [("summary.md", "s"), ("source.md", "v2")];
+        assert_eq!(
+            decide(&start, &base, &[("summary.md", ours)], &disk),
+            ["summary.md"]
+        );
+    }
+
+    #[test]
+    fn a_target_recorded_without_a_hash_is_stale_once_it_gains_content() {
+        // This run saw new.md missing; another run created it and locked a.md
+        // against it. Writing this run's hashless edge would erase that review.
+        let start = baseline(&[("a.md", entry(Some("a"), &[("new.md", None)]))]);
+        let base = baseline(&[("a.md", entry(Some("a"), &[("new.md", Some("n"))]))]);
+        let ours = Some(entry(Some("a"), &[("new.md", None)]));
+        let disk = [("a.md", "a"), ("new.md", "n")];
+        assert_eq!(decide(&start, &base, &[("a.md", ours)], &disk), ["a.md"]);
+
+        // An ignored target both runs recorded without a hash still matches, even
+        // though the file exists.
+        let base = baseline(&[("a.md", entry(Some("a"), &[("ignored.md", None)]))]);
+        let start = baseline(&[("a.md", entry(Some("old"), &[("ignored.md", None)]))]);
+        let ours = Some(entry(
+            Some("a"),
+            &[("ignored.md", None), ("b.md", Some("b"))],
+        ));
+        let disk = [("a.md", "a"), ("b.md", "b"), ("ignored.md", "i")];
+        assert!(decide(&start, &base, &[("a.md", ours.clone())], &disk).is_empty());
+
+        // The other run's entry has no such edge (it locked a different version
+        // of a.md that has since been undone). A target nobody hashed is not
+        // read, so the existing ignored file cannot make this run look stale.
+        let base = baseline(&[("a.md", entry(Some("a2"), &[]))]);
+        assert!(decide(&start, &base, &[("a.md", ours.clone())], &disk).is_empty());
+
+        // The other run dropped a.md, and it is back unchanged. Nothing it
+        // recorded hashed the ignored target, so this run's entry is current.
+        assert!(decide(&start, &Lock::default(), &[("a.md", ours)], &disk).is_empty());
+    }
+
+    #[test]
+    fn an_entry_without_a_content_hash_is_never_current() {
+        // A symlink retargeted from a.md to b.md, and locked by another run. This
+        // run's entry still links a.md, whose hash matches, but nothing shows the
+        // link itself still points there.
+        let start = baseline(&[("link.md", entry(None, &[("a.md", Some("a"))]))]);
+        let base = baseline(&[("link.md", entry(None, &[("b.md", Some("b"))]))]);
+        let ours = Some(entry(None, &[("a.md", Some("a"))]));
+        let disk = [("a.md", "a"), ("b.md", "b")];
+        assert_eq!(
+            decide(&start, &base, &[("link.md", ours)], &disk),
+            ["link.md"]
+        );
+    }
+
+    #[test]
+    fn a_drop_never_removes_a_claim_written_during_the_run() {
+        // This run saw z.md absent; another run locked it after it appeared.
+        let start = Lock::default();
+        let base = baseline(&[("z.md", entry(Some("z"), &[]))]);
+        assert_eq!(
+            decide(&start, &base, &[("z.md", None)], &[("z.md", "z")]),
+            ["z.md"]
+        );
+        // A symlink carries no hash, so the disk cannot vouch for the drop either.
+        let base = baseline(&[("l.md", entry(None, &[("t.md", Some("t"))]))]);
+        assert_eq!(
+            decide(&start, &base, &[("l.md", None)], &[("t.md", "t")]),
+            ["l.md"]
+        );
+    }
+
+    #[test]
+    fn a_reviewed_deletion_made_during_the_run_is_not_undone() {
+        // Another run dropped z.md after it was deleted; this run's snapshot still has it.
+        let start = baseline(&[("z.md", entry(Some("z"), &[]))]);
+        let base = Lock::default();
+        let ours = Some(entry(Some("z"), &[]));
+        assert_eq!(decide(&start, &base, &[("z.md", ours)], &[]), ["z.md"]);
+    }
+
+    #[test]
+    fn an_identical_claim_written_during_the_run_is_not_a_conflict() {
+        // Both runs recorded v1. a.md has moved on since, but writing the same
+        // entry replaces nothing.
+        let start = baseline(&[("a.md", entry(Some("v0"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("v1"), &[]))]);
+        let ours = Some(entry(Some("v1"), &[]));
+        assert!(decide(&start, &base, &[("a.md", ours)], &[("a.md", "v2")]).is_empty());
+    }
+
+    #[test]
+    fn an_entry_untouched_during_the_run_is_this_runs_to_replace() {
+        // A rebuild drops a newly ignored file whose old entry still matches the disk.
+        let start = baseline(&[("b.md", entry(Some("b"), &[]))]);
+        assert!(decide(&start, &start, &[("b.md", None)], &[("b.md", "b")]).is_empty());
+    }
+
+    #[test]
+    fn a_path_named_twice_is_reported_once() {
+        let start = baseline(&[("a.md", entry(Some("v0"), &[]))]);
+        let base = baseline(&[("a.md", entry(Some("v2"), &[]))]);
+        let ours = Some(entry(Some("v1"), &[]));
+        let writes = [("a.md", ours.clone()), ("a.md", ours)];
+        assert_eq!(decide(&start, &base, &writes, &[("a.md", "v2")]), ["a.md"]);
+    }
+
+    /// `current_hash` must agree with the graph build, which gives a symlink no
+    /// hash. Following the link would make a symlink's own entry look stale.
+    #[test]
+    fn current_hash_sees_only_what_the_graph_hashes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        assert_eq!(
+            current_hash(root, "a.md"),
+            Some(crate::util::hash_bytes(b"a"))
+        );
+        assert_eq!(current_hash(root, "missing.md"), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("a.md"), root.join("link.md")).unwrap();
+            assert_eq!(current_hash(root, "link.md"), None);
+        }
     }
 }
