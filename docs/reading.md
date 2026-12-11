@@ -150,6 +150,8 @@ In JSON they are a key on the result document, always present so `.hints[]` read
 
 `drft lock` prints a result document too, `{locked, dropped, hints}`, naming the nodes it wrote and the entries it removed. Reporting the effect is what makes a lock that covered nothing distinguishable from one that covered the files you meant. Path operands select only the exact cwd-relative node they name. A missing bare path may suggest a unique `.md` correction, but the command exits 2 without selecting it.
 
+Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusive lock on the `.drft` directory from reading the baseline to replacing it, so scoped locks naming different files keep each other's entries. A run that finds the directory held prints a `note:` line on stderr in text output, waits up to 30 seconds, and exits 2 without writing if it is still held. Each run snapshots files before it waits, so an edit made during the wait stays stale rather than being recorded as reviewed. The same snapshot order has a cost: when two overlapping runs lock the same file, or a whole-graph lock overlaps a scoped one, the run that writes last can undo the other's entry for that file from its older snapshot. `check` then reports the file again rather than treating it as reviewed. On other platforms, and on filesystems that cannot lock a directory (which raise `unserialized-lock`), runs are not serialized: run one `drft lock` at a time.
+
 **Hints never change an exit code, and never replace a guard.** A hint annotates output and lets it stand — so anything that has to stop a caller is an error instead. `drft nodes docs/typo.md` fails rather than hinting, and `drft lock` with no arguments refuses rather than locking everything, because a collapsed `$(...)` that reads as success is the failure those guards exist for.
 
 | Hint                        | Says                                                                                                   |
@@ -161,6 +163,7 @@ In JSON they are a key on the result document, always present so `.hints[]` read
 | `directory-lock`            | A formerly lockable path is now a directory; its old entry was dropped, but no descendants were locked |
 | `nothing-to-lock`           | A locked path carries no content to snapshot                                                           |
 | `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                             |
+| `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                 |
 | `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read              |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.

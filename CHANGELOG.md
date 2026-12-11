@@ -4,6 +4,10 @@ All notable changes to drft are documented here.
 
 ## Unreleased
 
+### Fixes
+
+- **Concurrent scoped `drft lock` runs naming different files no longer lose each other's entries** (#130). Two such runs could both report success while the later write discarded the earlier one's entry. On macOS and Linux, a lock now holds the `.drft` directory from reading the baseline to replacing it. A run that finds it held says so on stderr in text output, waits up to 30 seconds, and exits 2 without writing if it is still held. Files are still snapshotted before the wait, so an edit made while waiting stays stale. For the same reason, overlapping runs on the same file, or a whole-graph lock overlapping a scoped one, can still undo each other's entry for that file from an older snapshot; `check` then reports the file again (#182). Where the directory cannot be locked, the run proceeds and raises the new `unserialized-lock` hint. Other platforms, including Windows, do not serialize lock runs.
+
 ## 0.20.0 (2026-09-10)
 
 ### Breaking changes

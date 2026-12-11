@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::Instant;
 
 use crate::model::{Graph, Node};
 
@@ -192,8 +195,123 @@ pub fn read(root: &Path, hints: &mut Hints) -> Result<Option<Lock>> {
     }
 }
 
-/// Write `.drft/lock.toml` atomically (temp file + rename).
-pub fn write(root: &Path, lock: &Lock) -> Result<()> {
+/// How long `drft lock` waits for another writer before giving up. A writer
+/// holds the lock only from reading the baseline to replacing it, so anything
+/// near this long is a suspended or hung process rather than a slow one.
+pub const WRITER_WAIT: Duration = Duration::from_secs(30);
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const WRITER_POLL: Duration = Duration::from_millis(20);
+
+/// The exclusive right to rewrite `.drft/lock.toml`, released when dropped.
+///
+/// A scoped lock reads the baseline, merges its entries in, and writes the whole
+/// file back. Two of those running at once each read the same baseline, so the
+/// second rename discarded the first one's entries while both reported success.
+/// Holding this across the read and the write makes them take turns. [`write`]
+/// borrows it, which rules out a lock dropped the moment it is taken
+/// (`let _ = ...`); it cannot tell a lock taken too late, after the baseline was
+/// read. The concurrency test in `tests/lock.rs` pins that for scoped locks.
+#[must_use = "the writer lock is released as soon as this value is dropped"]
+pub struct WriterLock {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    _held: Option<std::os::fd::OwnedFd>,
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    _private: (),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Closing is not enough: a child forked while the lock was held shares
+        // this open-file description until its exec closes the CLOEXEC copy, and
+        // the lock would outlive the guard until then. Drop cannot report an
+        // unlock failure; closing remains the fallback.
+        if let Some(directory) = &self._held {
+            let _ = rustix::fs::flock(directory, rustix::fs::FlockOperation::Unlock);
+        }
+    }
+}
+
+/// Take the writer lock: an exclusive `flock` on the `.drft` directory itself,
+/// which needs no file of its own and so leaves nothing new for Git to report.
+///
+/// While another writer holds it, `on_wait` runs once and the call polls for up
+/// to `wait` before failing. A directory the platform or filesystem cannot lock
+/// is not a reason to refuse a write that works today: the lock proceeds
+/// unserialized and says so in `unserialized-lock`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn lock_writer(
+    root: &Path,
+    wait: Duration,
+    on_wait: impl FnOnce(),
+    hints: &mut Hints,
+) -> Result<WriterLock> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    use rustix::io::Errno;
+
+    layout::validate_state_dir(root)?;
+    let unserialized = |hints: &mut Hints, error: Errno| {
+        hints.push(
+            Hint::new(
+                "unserialized-lock",
+                format!(
+                    "could not be locked ({error}), so this run is not serialized with other `drft lock` runs"
+                ),
+            )
+            .at(layout::STATE_DIR)
+            .with_next("run one `drft lock` at a time in this project"),
+        );
+        WriterLock { _held: None }
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory = match open(layout::state_dir(root), flags, Mode::empty()) {
+        Ok(directory) => directory,
+        Err(error) => return Ok(unserialized(hints, error)),
+    };
+    let started = Instant::now();
+    let mut on_wait = Some(on_wait);
+    loop {
+        match flock(&directory, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {
+                return Ok(WriterLock {
+                    _held: Some(directory),
+                });
+            }
+            Err(Errno::WOULDBLOCK) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => return Ok(unserialized(hints, error)),
+        }
+        if let Some(notify) = on_wait.take() {
+            notify();
+        }
+        if started.elapsed() >= wait {
+            anyhow::bail!(
+                "another `drft lock` held {} for {}s, so this one wrote nothing. A suspended \
+                 or hung `drft lock` keeps it held: let it finish or stop it, then run this \
+                 lock again.",
+                layout::STATE_DIR,
+                wait.as_secs()
+            );
+        }
+        std::thread::sleep(WRITER_POLL);
+    }
+}
+
+/// Other platforms do not serialize writers; `docs/reading.md` says so.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn lock_writer(
+    _root: &Path,
+    _wait: Duration,
+    _on_wait: impl FnOnce(),
+    _hints: &mut Hints,
+) -> Result<WriterLock> {
+    Ok(WriterLock { _private: () })
+}
+
+/// Write `.drft/lock.toml` atomically (temp file + rename), under the writer
+/// lock taken before the baseline it merges into was read.
+pub fn write(root: &Path, lock: &Lock, _writer: &WriterLock) -> Result<()> {
     layout::validate_state_dir(root)?;
     let content = lock.to_toml()?;
     let lock_path = layout::lock_path(root);
@@ -328,13 +446,17 @@ mod tests {
         assert_eq!(lock.to_toml().unwrap(), lock.to_toml().unwrap());
     }
 
+    fn writer(root: &Path) -> WriterLock {
+        lock_writer(root, Duration::ZERO, || {}, &mut Hints::default()).unwrap()
+    }
+
     #[test]
     fn write_then_read() {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir(dir.path().join(layout::STATE_DIR)).unwrap();
         let fs = fs_fragment(&[("a.md", "b3:a")]);
         let lock = Lock::from_composed(&compose(&GraphSet::new(vec![fs])));
-        write(dir.path(), &lock).unwrap();
+        write(dir.path(), &lock, &writer(dir.path())).unwrap();
         assert_eq!(
             read(dir.path(), &mut Hints::default()).unwrap().unwrap(),
             lock
@@ -355,7 +477,7 @@ mod tests {
             "a.md", "b3:a",
         )])])));
 
-        write(dir.path(), &lock).unwrap();
+        write(dir.path(), &lock, &writer(dir.path())).unwrap();
         let path = layout::lock_path(dir.path());
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -363,7 +485,7 @@ mod tests {
         );
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        write(dir.path(), &lock).unwrap();
+        write(dir.path(), &lock, &writer(dir.path())).unwrap();
         assert_eq!(
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o640
@@ -390,5 +512,61 @@ mod tests {
         assert_eq!(hint.name, "unparseable-lock");
         assert_eq!(hint.locus.as_deref(), Some(layout::LOCK_FILE));
         assert!(hint.next.as_deref().unwrap().contains("--all"));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_held_writer_lock_announces_the_wait_once_then_times_out_until_released() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(layout::STATE_DIR)).unwrap();
+        let mut hints = Hints::default();
+        let held = lock_writer(dir.path(), Duration::ZERO, || {}, &mut hints).unwrap();
+
+        let mut waits = 0;
+        let started = Instant::now();
+        let error = lock_writer(
+            dir.path(),
+            Duration::from_millis(100),
+            || waits += 1,
+            &mut hints,
+        )
+        .err()
+        .expect("a second writer must not get the lock while the first holds it");
+        assert_eq!(waits, 1);
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert!(error.to_string().contains("held .drft"), "{error}");
+
+        drop(held);
+        let _reacquired = lock_writer(dir.path(), Duration::ZERO, || waits += 1, &mut hints)
+            .expect("dropping the holder must release the lock");
+        assert_eq!(waits, 1, "an uncontended lock does not announce a wait");
+        assert!(hints.is_empty());
+    }
+
+    /// A child forked while the lock is held shares its open-file description
+    /// until it execs or exits, so closing the guard's descriptor alone would
+    /// leave the lock held. A duplicate without `CLOEXEC`, inherited by a
+    /// running child, stands in for that copy.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn dropping_the_writer_lock_releases_it_while_a_child_shares_the_descriptor() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(layout::STATE_DIR)).unwrap();
+        let held = writer(dir.path());
+        let shared = rustix::io::dup(held._held.as_ref().unwrap()).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        drop(shared);
+        drop(held);
+        let mut hints = Hints::default();
+        let reacquired = lock_writer(dir.path(), Duration::ZERO, || {}, &mut hints);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            reacquired.is_ok_and(|lock| lock._held.is_some()) && hints.is_empty(),
+            "dropping the guard must release the lock while a child still holds a copy"
+        );
     }
 }

@@ -660,6 +660,27 @@ fn run_lock(
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
     let snapshot = lock::Lock::from_composed(&composed);
 
+    // Concurrent locks take turns from reading the baseline to replacing it, so
+    // each one merges into the file the previous one wrote. The snapshot stays
+    // outside: taken after a wait, it would record edits made during that wait
+    // as reviewed. The lock is released before reporting, so a reader slow to
+    // drain stdout cannot hold up the next writer.
+    let writer = lock::lock_writer(
+        graph_root,
+        lock::WRITER_WAIT,
+        || {
+            if matches!(format, OutputFormat::Text) {
+                write_stderr(
+                    format_args!(
+                        "note: waiting for another `drft lock` to finish writing .drft/lock.toml\n"
+                    ),
+                    invocation,
+                );
+            }
+        },
+        hints,
+    )?;
+
     if all {
         let locked: Vec<String> = snapshot.nodes.keys().cloned().collect();
         // Report what the rebuild removes, not just what it writes. `--all` used
@@ -707,8 +728,9 @@ fn run_lock(
         // lockfile yet, where writing would create a `node = []` file asserting
         // coverage of nothing.
         if !snapshot.nodes.is_empty() || lock::exists(graph_root) {
-            lock::write(graph_root, &snapshot)?;
+            lock::write(graph_root, &snapshot, &writer)?;
         }
+        drop(writer);
         report_lock(format, all, &locked, &dropped, hints, invocation)?;
         return Ok(ExitStatus::Success.code());
     }
@@ -865,8 +887,9 @@ fn run_lock(
     // command that reported success, which made every staleness rule a no-op while
     // the file's presence made it look established.
     if !locked.is_empty() || !dropped.is_empty() {
-        lock::write(graph_root, &existing)?;
+        lock::write(graph_root, &existing, &writer)?;
     }
+    drop(writer);
     report_lock(format, all, &locked, &dropped, hints, invocation)?;
     Ok(ExitStatus::Success.code())
 }
