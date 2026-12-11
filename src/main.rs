@@ -917,19 +917,20 @@ fn run_lock(
     Ok(ExitStatus::Success.code())
 }
 
-/// Stop a lock whose snapshot is older than a claim another run has already
-/// recorded for the current content (#182). Nothing is written. Writing would
-/// replace that run's claim about the current content with this run's older
-/// observation, so its report of success would no longer hold.
+/// Stop a lock when another run wrote an entry it would change while it was
+/// reading files, and its own snapshot of that entry no longer matches the disk
+/// (#182). Nothing is written. Writing would replace the other run's claim with
+/// an observation that is not current, so its report of success would no
+/// longer hold.
 fn refuse_superseded(paths: Vec<String>) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
     let named: Vec<String> = paths.iter().map(|p| drft::util::one_line(p)).collect();
     anyhow::bail!(
-        "another `drft lock` recorded the current content of {} after this run read it, \
-         so this run wrote nothing: its snapshot is older. Review the current content, \
-         then run this lock again.",
+        "another `drft lock` changed the entry for {} while this run was reading files, \
+         and this run's snapshot of it no longer matches the disk, so this run wrote \
+         nothing. Review the current content, then run this lock again.",
         named.join(", ")
     );
 }

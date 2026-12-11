@@ -1252,7 +1252,7 @@ fn an_older_snapshot_refuses_to_replace_a_newer_claim_on_the_same_file() {
 
     assert_eq!(status.code(), Some(2), "stderr={stderr}");
     assert!(
-        stderr.contains("recorded the current content of a.md"),
+        stderr.contains("changed the entry for a.md"),
         "stderr={stderr}"
     );
     assert_eq!(
@@ -1262,6 +1262,49 @@ fn an_older_snapshot_refuses_to_replace_a_newer_claim_on_the_same_file() {
     );
     let stdout = check(root);
     assert!(!stdout.contains("stale-node]: a.md"), "got: {stdout}");
+}
+
+/// A lock whose snapshot still has a file never writes it back over another
+/// run's reviewed deletion of it (#182), scoped or whole-graph.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_snapshot_refuses_to_undo_a_reviewed_deletion() {
+    for args in [&["z.md"][..], &["--all"][..]] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+        fs::write(root.join("a.md"), "# A\n").unwrap();
+        fs::write(root.join("z.md"), "# Z\n").unwrap();
+        lock_all(root);
+
+        // The other run will have reviewed z.md's deletion and dropped its entry.
+        fs::remove_file(root.join("z.md")).unwrap();
+        let theirs = lockfile_after(root, &["z.md"]);
+        // This run snapshots an edited z.md.
+        fs::write(root.join("z.md"), "# Z edited\n").unwrap();
+
+        let lockfile = common::lock_path(root);
+        let (status, stderr) = lock_after_a_held_writer(root, args, || {
+            fs::remove_file(root.join("z.md")).unwrap();
+            fs::write(&lockfile, &theirs).unwrap();
+        });
+
+        assert_eq!(status.code(), Some(2), "{args:?}: stderr={stderr}");
+        assert!(
+            stderr.contains("changed the entry for z.md"),
+            "{args:?}: stderr={stderr}"
+        );
+        assert_eq!(
+            fs::read(&lockfile).unwrap(),
+            theirs,
+            "{args:?}: the reviewed deletion must stand"
+        );
+        let stdout = check(root);
+        assert!(
+            !stdout.contains("removed-node]: z.md"),
+            "{args:?}: got: {stdout}"
+        );
+    }
 }
 
 /// A whole-graph lock whose snapshot predates a file never drops another run's
@@ -1288,7 +1331,7 @@ fn an_older_whole_graph_snapshot_refuses_to_drop_a_newer_claim() {
 
     assert_eq!(status.code(), Some(2), "stderr={stderr}");
     assert!(
-        stderr.contains("recorded the current content of z.md"),
+        stderr.contains("changed the entry for z.md"),
         "stderr={stderr}"
     );
     assert_eq!(
