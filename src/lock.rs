@@ -322,15 +322,16 @@ pub fn lock_writer(
 /// - its entry differs between `start` and `baseline`, so another run wrote,
 ///   created, or dropped it during this run;
 /// - this run would write something different;
-/// - this run's entry no longer matches the disk.
+/// - this run cannot show its own entry is still current.
 ///
 /// Either run may hold the newer observation, and only the disk can say which.
-/// When this run's entry still matches the file and its targets, this run is
-/// current and writes. Otherwise it refuses rather than guess. That includes a
-/// drop, because this run cannot know that what the other run recorded is
-/// gone. A path nobody wrote during the run is this run's to replace, as
-/// before: an edit nobody locked still records the snapshot, and `check`
-/// reports it stale.
+/// This run's entry is current when it has a content hash that matches the
+/// file, every target it hashed still matches, and the other run recorded no
+/// hash for a target this run saw without one. Otherwise the run refuses rather
+/// than guess. A drop and a symlink entry, which has no content hash, can never
+/// be shown current. A path nobody wrote during the run is this run's to
+/// replace, as before: an edit nobody locked still records the snapshot, and
+/// `check` reports it stale.
 pub fn superseded<'a>(
     root: &Path,
     start: Option<&Lock>,

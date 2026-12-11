@@ -929,7 +929,7 @@ fn refuse_superseded(paths: Vec<String>) -> Result<()> {
     let named: Vec<String> = paths.iter().map(|p| drft::util::one_line(p)).collect();
     anyhow::bail!(
         "another `drft lock` changed the entry for {} while this run was reading files, \
-         and what this run read of it no longer matches the disk, so this run wrote \
+         and this run cannot show that what it read is still current, so it wrote \
          nothing. Review the current content, then run this lock again.",
         named.join(", ")
     );
