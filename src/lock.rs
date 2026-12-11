@@ -325,12 +325,12 @@ pub fn lock_writer(
 /// - this run's entry no longer matches the disk.
 ///
 /// Either run may hold the newer observation, and only the disk can say which.
-/// When this run's entry still matches the file and every target it hashed,
-/// this run is current and writes. Otherwise it refuses rather than guess. That
-/// includes a drop, because this run cannot know that what the other run
-/// recorded is gone. A path nobody wrote during the run is this run's to
-/// replace, as before: an edit nobody locked still records the snapshot, and
-/// `check` reports it stale.
+/// When this run's entry still matches the file and its targets, this run is
+/// current and writes. Otherwise it refuses rather than guess. That includes a
+/// drop, because this run cannot know that what the other run recorded is
+/// gone. A path nobody wrote during the run is this run's to replace, as
+/// before: an edit nobody locked still records the snapshot, and `check`
+/// reports it stale.
 pub fn superseded<'a>(
     root: &Path,
     start: Option<&Lock>,
@@ -358,15 +358,19 @@ fn superseded_by<'a>(
         if theirs == before || theirs == ours {
             continue;
         }
-        // Compare only what this run hashed. A target recorded without a hash
-        // (a directory, an ignored file, anything outside the graph) has no
-        // content of the graph's to compare against.
+        // A target this run recorded without a hash (missing, a directory, an
+        // ignored file, anything outside the graph) still matches when it has no
+        // content now, or when the other run's entry records it without a hash
+        // too: both runs then saw it the same way. A target that gained content
+        // the other run recorded makes this run's view stale.
+        let theirs_unhashed =
+            |target: &str| theirs.is_some_and(|t| t.edges.get(target) == Some(&None));
         let ours_current = ours.is_some_and(|entry| {
             entry.hash == current(path)
-                && entry
-                    .edges
-                    .iter()
-                    .all(|(target, hash)| hash.is_none() || *hash == current(target))
+                && entry.edges.iter().all(|(target, hash)| match hash {
+                    Some(_) => *hash == current(target),
+                    None => theirs_unhashed(target) || current(target).is_none(),
+                })
         });
         if !ours_current && !found.iter().any(|p| p == path) {
             found.push(path.to_string());
@@ -728,17 +732,29 @@ mod tests {
     }
 
     #[test]
-    fn a_target_without_a_hash_is_not_compared() {
-        // The edge leads outside the graph (an ignored file that exists). Its
-        // recorded `None` says nothing about the disk, so it cannot make this
-        // run's otherwise current entry look stale.
-        let start = baseline(&[("a.md", entry(Some("old"), &[]))]);
-        let base = baseline(&[("a.md", entry(Some("a"), &[]))]);
+    fn a_target_recorded_without_a_hash_is_stale_once_it_gains_content() {
+        // This run saw new.md missing; another run created it and locked a.md
+        // against it. Writing this run's hashless edge would erase that review.
+        let start = baseline(&[("a.md", entry(Some("a"), &[("new.md", None)]))]);
+        let base = baseline(&[("a.md", entry(Some("a"), &[("new.md", Some("n"))]))]);
+        let ours = Some(entry(Some("a"), &[("new.md", None)]));
+        let disk = [("a.md", "a"), ("new.md", "n")];
+        assert_eq!(decide(&start, &base, &[("a.md", ours)], &disk), ["a.md"]);
+
+        // An ignored target both runs recorded without a hash still matches, even
+        // though the file exists.
+        let base = baseline(&[("a.md", entry(Some("a"), &[("ignored.md", None)]))]);
+        let start = baseline(&[("a.md", entry(Some("old"), &[("ignored.md", None)]))]);
         let ours = Some(entry(
             Some("a"),
             &[("ignored.md", None), ("b.md", Some("b"))],
         ));
         let disk = [("a.md", "a"), ("b.md", "b"), ("ignored.md", "i")];
+        assert!(decide(&start, &base, &[("a.md", ours.clone())], &disk).is_empty());
+
+        // A target that is still missing matches whatever the other run recorded.
+        let base = baseline(&[("a.md", entry(Some("a"), &[]))]);
+        let disk = [("a.md", "a"), ("b.md", "b")];
         assert!(decide(&start, &base, &[("a.md", ours)], &disk).is_empty());
     }
 

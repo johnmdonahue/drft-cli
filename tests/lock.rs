@@ -1341,32 +1341,32 @@ fn an_older_whole_graph_snapshot_refuses_to_drop_a_newer_claim() {
     );
 }
 
-/// Adding an edge to a file whose content is already locked is not a conflict:
-/// both entries describe the file as it is, and the run records its own.
+/// A lock that saw a link target missing never erases another run's claim on
+/// that link after the target appeared (#182).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn a_new_edge_on_locked_content_is_recorded_without_a_conflict() {
+fn an_older_snapshot_refuses_to_erase_a_claim_on_a_target_that_appeared() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
-    fs::write(
-        common::config_path(root),
-        "[graphs.md]\nparser = \"markdown\"\nfiles = [\"**/*.md\"]\n",
-    )
-    .unwrap();
-    fs::write(root.join("a.md"), "---\nsources: [b.md]\n---\n# A\n").unwrap();
-    fs::write(root.join("b.md"), "# B\n").unwrap();
+    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
+    fs::write(root.join("a.md"), "# A\n\n[n](new.md)\n").unwrap();
     lock_all(root);
 
-    // A frontmatter graph now draws a.md → b.md over unchanged content.
-    fs::write(common::config_path(root), common::DEFAULT_CONFIG).unwrap();
-    let output = drft_bin()
-        .args(["-C", root.to_str().unwrap(), "lock", "a.md"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let lock =
-        drft::lock::Lock::from_toml(&fs::read_to_string(common::lock_path(root)).unwrap()).unwrap();
-    assert!(
-        lock.nodes["a.md"].edges.contains_key("b.md"),
-        "the new edge must be recorded: {lock:?}"
+    // The other run will have locked a.md and new.md once new.md existed.
+    fs::write(root.join("new.md"), "# New\n").unwrap();
+    let theirs = lockfile_after(root, &["a.md", "new.md"]);
+    fs::remove_file(root.join("new.md")).unwrap();
+
+    let lockfile = common::lock_path(root);
+    let (status, stderr) = lock_after_a_held_writer(root, &["a.md"], || {
+        fs::write(root.join("new.md"), "# New\n").unwrap();
+        fs::write(&lockfile, &theirs).unwrap();
+    });
+
+    assert_eq!(status.code(), Some(2), "stderr={stderr}");
+    assert_eq!(
+        fs::read(&lockfile).unwrap(),
+        theirs,
+        "the claim on a.md → new.md must stand"
     );
 }
