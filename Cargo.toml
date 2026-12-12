@@ -29,6 +29,10 @@ notify = "7"
 notify-debouncer-mini = "0.5"
 pulldown-cmark = "0.12"
 saphyr = "0.0.6"
+# saphyr's own event parser, already in the tree. Driving it directly lets the
+# frontmatter reader see each mapping key as written, which saphyr's loaded
+# mapping cannot show once a repeated key has replaced the first.
+saphyr-parser = "0.0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

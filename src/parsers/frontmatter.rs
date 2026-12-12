@@ -1,4 +1,7 @@
-use saphyr::{LoadableYamlNode, MarkedYaml, Scalar, YamlData};
+use std::collections::HashMap;
+
+use saphyr::{LoadableYamlNode, MarkedYaml, Scalar, Yaml, YamlData, YamlLoader};
+use saphyr_parser::{Event, Parser as YamlParser, Span, SpannedEventReceiver};
 
 use super::{Diagnostic, Link, ParseResult, Parser};
 
@@ -103,25 +106,16 @@ impl Parser for FrontmatterParser {
         // reading: a block whose YAML is invalid is invalid, and recovering one by
         // blanking the characters that broke it was inference about what the
         // author meant.
-        let Some(root) = mapping(block) else {
-            return ParseResult {
-                links: Vec::new(),
-                anchors: Vec::new(),
-                metadata: None,
-                diagnostics: vec![Diagnostic {
-                    rule: UNREADABLE_FRONTMATTER,
-                    // What the reader has to know is that the block was recognized
-                    // and is being skipped wholesale — not which YAML construct
-                    // failed, which drft is not a linter for.
-                    message: "frontmatter block could not be read completely as a YAML \
-                              mapping, so its keys, values and edges are all dropped"
-                        .to_string(),
-                    // The opening fence, which is the line a reader edits. Line 1
-                    // whenever there is a block at all, since the fence has to
-                    // open the file.
-                    line: Some(1),
-                }],
-            };
+        let root = match mapping(block) {
+            Ok(root) => root,
+            Err(unreadable) => {
+                return ParseResult {
+                    links: Vec::new(),
+                    anchors: Vec::new(),
+                    metadata: None,
+                    diagnostics: vec![unreadable.diagnostic(&line_table(block))],
+                };
+            }
         };
         ParseResult {
             links: self.edges(&root, &line_table(block)),
@@ -178,16 +172,199 @@ impl FrontmatterParser {
 /// `---\nMy Title\n---` is a block and a setext heading, so a wrong answer here
 /// deleted real content. Now the two questions are separate and only this one
 /// rests on the YAML.
-fn mapping(block: &str) -> Option<MarkedYaml<'_>> {
+///
+/// A mapping that names one key twice cannot be published faithfully: saphyr's
+/// loaded mapping keeps only the last of a repeated key, and two keys YAML
+/// tells apart, such as `1` and `"1"`, become one name in the metadata. Either
+/// way a value the author wrote would vanish in silence. It is unreadable like
+/// any other block drft cannot read: choosing a value would be the same
+/// inference about intent the reader refuses everywhere else.
+fn mapping(block: &str) -> Result<MarkedYaml<'_>, Unreadable> {
     // saphyr's scanner uses NUL as its end-of-input sentinel. A literal NUL in
     // the source therefore returns a valid prefix document instead of an error.
     // Reject it in the already-recognized block so the prefix cannot become
     // metadata or edges; body NULs remain body content.
     if block.contains('\0') {
-        return None;
+        return Err(Unreadable::Invalid);
     }
-    let root = MarkedYaml::load_from_str(block).ok()?.into_iter().next()?;
-    matches!(root.data, YamlData::Mapping(_)).then_some(root)
+    // The same parser and loader `MarkedYaml::load_from_str` uses, with the
+    // events observed on their way to the loader.
+    let mut reader = KeyedLoader::default();
+    YamlParser::new_from_iter(block.chars())
+        .load(&mut reader, true)
+        .map_err(|_| Unreadable::Invalid)?;
+    if let Some(duplicate) = reader.duplicate {
+        return Err(Unreadable::DuplicateKey(duplicate));
+    }
+    let root = reader
+        .loader
+        .into_documents()
+        .into_iter()
+        .next()
+        .ok_or(Unreadable::Invalid)?;
+    if matches!(root.data, YamlData::Mapping(_)) {
+        Ok(root)
+    } else {
+        Err(Unreadable::Invalid)
+    }
+}
+
+/// Why a recognized block yields nothing.
+enum Unreadable {
+    /// Not a YAML mapping: a syntax error, a NUL, no document, or a bare scalar.
+    Invalid,
+    /// A mapping that names one key twice, as the metadata names keys.
+    DuplicateKey(DuplicateKey),
+}
+
+/// The first key a mapping repeats, as written, with the block lines (saphyr's
+/// numbering) of its first and repeated occurrences.
+struct DuplicateKey {
+    key: String,
+    first: usize,
+    repeat: usize,
+}
+
+impl Unreadable {
+    /// `lines` maps a block line to the file line it came from, as for edges.
+    fn diagnostic(self, lines: &[usize]) -> Diagnostic {
+        match self {
+            Unreadable::Invalid => Diagnostic {
+                rule: UNREADABLE_FRONTMATTER,
+                // What the reader has to know is that the block was recognized
+                // and is being skipped wholesale — not which YAML construct
+                // failed, which drft is not a linter for.
+                message: "frontmatter block could not be read completely as a YAML \
+                          mapping, so its keys, values and edges are all dropped"
+                    .to_string(),
+                // The opening fence, which is the line a reader edits. Line 1
+                // whenever there is a block at all, since the fence has to open
+                // the file.
+                line: Some(1),
+            },
+            // Here the construct is the whole remedy, and the reader cannot find
+            // it from "could not be read": the block looks valid line by line.
+            Unreadable::DuplicateKey(duplicate) => Diagnostic {
+                rule: UNREADABLE_FRONTMATTER,
+                message: format!(
+                    "frontmatter block names the key `{}` twice (first on line {}), so \
+                     its keys, values and edges are all dropped",
+                    duplicate.key,
+                    source_line_in(lines, duplicate.first)
+                ),
+                line: Some(source_line_in(lines, duplicate.repeat)),
+            },
+        }
+    }
+}
+
+/// saphyr's loader, with the parse events observed on their way in so that every
+/// mapping's keys are seen as written.
+///
+/// Keys compare by the name the metadata gives them ([`json_key`]) after the
+/// scalar resolves under the loader's core schema. So `rank`, `"rank"` and
+/// `'rank'` are one key, as are `1` and `0x1`, which saphyr's mapping would
+/// collapse; and so are `1` and `"1"`, which it keeps apart but the metadata
+/// would collapse. Only scalar keys are compared. A key that is itself a
+/// collection or an alias carries no text to resolve here, and no frontmatter
+/// convention writes one.
+#[derive(Default)]
+struct KeyedLoader<'input> {
+    loader: YamlLoader<'input, MarkedYaml<'input>>,
+    /// The open collections, innermost last.
+    open: Vec<Collection>,
+    duplicate: Option<DuplicateKey>,
+    /// Documents the loader has finished.
+    loader_documents: usize,
+}
+
+enum Collection {
+    Sequence,
+    /// A mapping's children alternate key, value, key, value, so whether the next
+    /// child is a key is one flag flipped at the start of each child.
+    Mapping {
+        next_is_key: bool,
+        keys: HashMap<String, usize>,
+    },
+}
+
+impl<'input> KeyedLoader<'input> {
+    /// Note the start of a node, returning whether it is a mapping key.
+    fn child(&mut self) -> bool {
+        match self.open.last_mut() {
+            Some(Collection::Mapping { next_is_key, .. }) => {
+                let is_key = *next_is_key;
+                *next_is_key = !is_key;
+                is_key
+            }
+            _ => false,
+        }
+    }
+
+    fn observe(&mut self, event: &Event<'input>, span: Span) {
+        match event {
+            Event::Scalar(text, style, _, tag) => {
+                if !self.child() || self.duplicate.is_some() {
+                    return;
+                }
+                let resolved = MarkedYaml::from_bare_yaml(Yaml::value_from_cow_and_metadata(
+                    text.clone(),
+                    *style,
+                    tag.as_ref(),
+                ));
+                let Some(key) = json_key(&resolved) else {
+                    return;
+                };
+                let line = span.start.line();
+                if let Some(Collection::Mapping { keys, .. }) = self.open.last_mut() {
+                    if let Some(&first) = keys.get(&key) {
+                        self.duplicate = Some(DuplicateKey {
+                            key: text.to_string(),
+                            first,
+                            repeat: line,
+                        });
+                    } else {
+                        keys.insert(key, line);
+                    }
+                }
+            }
+            Event::Alias(_) => {
+                self.child();
+            }
+            Event::SequenceStart(..) => {
+                self.child();
+                self.open.push(Collection::Sequence);
+            }
+            Event::MappingStart(..) => {
+                self.child();
+                self.open.push(Collection::Mapping {
+                    next_is_key: true,
+                    keys: HashMap::new(),
+                });
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                self.open.pop();
+            }
+            Event::Nothing
+            | Event::StreamStart
+            | Event::StreamEnd
+            | Event::DocumentStart(_)
+            | Event::DocumentEnd => {}
+        }
+    }
+}
+
+impl<'input> SpannedEventReceiver<'input> for KeyedLoader<'input> {
+    fn on_event(&mut self, event: Event<'input>, span: Span) {
+        // Only the first document becomes metadata, so only its keys count.
+        if self.loader_documents == 0 {
+            self.observe(&event, span);
+        }
+        if event == Event::DocumentEnd {
+            self.loader_documents += 1;
+        }
+        self.loader.on_event(event, span);
+    }
 }
 
 /// The rule an unreadable block becomes. A rule rather than a hint because a
@@ -1107,5 +1284,86 @@ mod tests {
         let result = parse_with(content, &[]);
         assert!(result.links.is_empty());
         assert_eq!(result.metadata.unwrap()["title"], "T");
+    }
+
+    fn unreadable(result: &ParseResult) -> (&str, Option<usize>) {
+        assert!(result.metadata.is_none(), "metadata survived: {result:?}");
+        assert!(result.links.is_empty(), "edges survived: {result:?}");
+        let [diagnostic] = result.diagnostics.as_slice() else {
+            panic!("expected one diagnostic: {result:?}");
+        };
+        assert_eq!(diagnostic.rule, UNREADABLE_FRONTMATTER);
+        (diagnostic.message.as_str(), diagnostic.line)
+    }
+
+    #[test]
+    fn a_repeated_key_makes_the_block_unreadable_at_the_repeat() {
+        // #187: the second `rank` used to replace the first in silence.
+        let result = parse("---\nrank: 70\nsources: [a.md]\nrank: 71\n---\n");
+        let (message, line) = unreadable(&result);
+        assert_eq!(line, Some(4));
+        assert!(message.contains("`rank` twice"), "{message}");
+        assert!(message.contains("first on line 2"), "{message}");
+    }
+
+    #[test]
+    fn keys_repeat_by_resolved_value_not_by_spelling() {
+        for block in [
+            "rank: 1\n\"rank\": 2\n",
+            "rank: 1\n'rank': 2\n",
+            "1: a\n0x1: b\n",
+            // YAML keeps these apart; the metadata would not.
+            "1: a\n\"1\": b\n",
+            "true: a\n\"true\": b\n",
+        ] {
+            let result = parse(&format!("---\n{block}---\n"));
+            let (_, line) = unreadable(&result);
+            assert_eq!(line, Some(3), "{block:?}");
+        }
+        // Distinct names are distinct keys: saphyr reads `True` as a string.
+        let result = parse("---\ntrue: a\nTrue: b\n---\n");
+        assert!(result.diagnostics.is_empty(), "{result:?}");
+    }
+
+    #[test]
+    fn a_repeat_inside_a_nested_mapping_is_unreadable() {
+        let result = parse("---\nmeta:\n  owner: a\n  owner: b\n---\n");
+        assert_eq!(unreadable(&result).1, Some(4));
+    }
+
+    #[test]
+    fn one_key_in_separate_mappings_is_not_a_repeat() {
+        // Siblings, list items, and a key that also appears as a value each live
+        // in a mapping of their own or outside key position.
+        let result = parse(
+            "---\nmeta:\n  owner: a\nother:\n  owner: b\nitems:\n  - owner: a\n  - owner: b\nowner: meta\nsources: [owner]\n---\n",
+        );
+        assert!(result.diagnostics.is_empty(), "{result:?}");
+        assert_eq!(result.metadata.unwrap()["items"][1]["owner"], "b");
+    }
+
+    #[test]
+    fn a_repeat_after_a_lone_carriage_return_names_the_files_lines() {
+        // saphyr counts the lone `\r` as a break and the file does not, so the
+        // report has to go through the same table edges use.
+        let result = parse("---\nrank: 1\rx: 2\nrank: 3\n---\n");
+        let (message, line) = unreadable(&result);
+        assert_eq!(line, Some(3));
+        assert!(message.contains("first on line 2"), "{message}");
+    }
+
+    #[test]
+    fn only_the_first_documents_keys_are_compared() {
+        // A second document never becomes metadata, so a repeat there drops
+        // nothing.
+        let result = parse("---\ntitle: T\n---\n");
+        assert!(result.diagnostics.is_empty());
+        let block = "\ntitle: T\n---\nrank: 1\nrank: 2\n";
+        let mut reader = KeyedLoader::default();
+        YamlParser::new_from_iter(block.chars())
+            .load(&mut reader, true)
+            .unwrap();
+        assert!(reader.duplicate.is_none());
+        assert!(mapping(block).is_ok());
     }
 }
