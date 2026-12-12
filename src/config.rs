@@ -228,6 +228,9 @@ impl Config {
     /// `root`. Only this source can opt into usage collection.
     pub fn load(root: &Path) -> Result<Self> {
         crate::layout::reject_legacy(root)?;
+        // The first read of project state for every command that reads any, so
+        // a refused lockfile link wins over a missing configuration.
+        crate::layout::reject_symlinked_lock(root)?;
         let config_path = crate::layout::config_path(root);
         if !crate::layout::current_config_exists(root)? {
             anyhow::bail!(

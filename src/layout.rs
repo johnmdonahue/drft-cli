@@ -51,6 +51,31 @@ pub fn validate_state_dir(root: &Path) -> Result<()> {
     }
 }
 
+/// Refuse a `.drft/lock.toml` that is a symlink, before any command reads it.
+///
+/// A checkout can deliver the link, and reading through it would read whatever
+/// the link names: a device such as `/dev/zero` exhausts memory, and `/dev/stdin`
+/// hangs. No setup links a lockfile on purpose, since `drft lock` replaces the
+/// link with a regular file on its first write, so the rule is a plain refusal
+/// with no exception. On a case-insensitive filesystem the `lstat` reaches an
+/// entry spelled differently, such as `LOCK.TOML`, which is the entry a read
+/// would open.
+///
+/// The check and the later read are separate path operations. Swapping a link in
+/// between needs a concurrent writer in the working tree, which already has the
+/// access this guards against a checkout taking.
+pub fn reject_symlinked_lock(root: &Path) -> Result<()> {
+    let path = lock_path(root);
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => bail!(
+            "unsafe drft state path: `{LOCK_FILE}` is a symlink, and drft reads no lockfile through one; replace the link with a regular file"
+        ),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", path.display())),
+    }
+}
+
 /// Reject every legacy or conflicting layout before a command reads or writes
 /// project state. Paths count as occupied even when they are directories or
 /// dangling symlinks, so migration guidance never treats an unsafe destination
