@@ -112,7 +112,7 @@ impl Finding {
             self.severity_label(),
             self.name,
             self.subject_display(),
-            self.message
+            crate::util::one_line(&self.message)
         );
         match &self.cause {
             Some(cause) => format!("{head}\n  cause: {}", crate::util::one_line(cause)),
@@ -134,7 +134,7 @@ impl Finding {
             self.severity_label(),
             self.name,
             self.subject_display(),
-            self.message
+            crate::util::one_line(&self.message)
         );
         match &self.cause {
             Some(cause) => format!(

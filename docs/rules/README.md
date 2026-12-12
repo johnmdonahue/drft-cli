@@ -50,7 +50,7 @@ The rule does not guess a source encoding: arbitrary invalid bytes cannot reliab
 
 A literal NUL inside the recognized block is included: the YAML scanner treats it as end of input, so accepting the parsed prefix would silently discard every key below it. NUL in the document body is outside the block and does not fire this rule.
 
-So is a mapping that names one key twice, at any depth. The YAML library would keep only the last value, and two keys YAML tells apart, such as `1` and `"1"`, would collapse to one name in the metadata. Either way a value the author wrote would vanish. Here the finding points at the repeated key and names its first occurrence, because the block looks valid line by line.
+So is a mapping that names one key twice, at any depth. The YAML library would keep only the last value, and two keys YAML tells apart, such as `1` and `"1"`, would collapse to one name in the metadata. Either way a value the author wrote would vanish. Here the finding points at the repeated key and names its first occurrence, because the block looks valid line by line. A key that is itself a list or mapping is not compared; see [the frontmatter parser](../parsers/frontmatter.md#metadata).
 
 The commonest cause is a value that begins with a code span — the backtick is a reserved indicator in YAML, so the block never parses. Quoting the value or writing it as a block scalar fixes it, and both keep the backticks. See [the frontmatter parser](../parsers/frontmatter.md).
 

@@ -111,7 +111,7 @@ Nothing about a block's content moves its boundary. A file opening with a `---` 
 
 Metadata is contributed only when the complete block parses as a YAML **mapping**. A block that does not — a comment-only block, one parsing to a bare scalar, malformed YAML, or one truncated by a literal NUL — contributes nothing, and raises `unreadable-frontmatter` naming the file. The rule is what makes the outcome recoverable: the block is claimed by its fences either way, so nothing renders its text as content, and silence about a block a reader can see is the failure worth preventing.
 
-A mapping that names one key twice, at any depth, is treated the same way. Keys compare by the name the metadata gives them, so `rank` and `"rank"` are one key, and so are `1` and `"1"`. Keeping either value would publish one the author may not have meant and drop the other in silence. The finding sits on the repeated key's line and names the first occurrence's line.
+A mapping that names one key twice, at any depth, is treated the same way. Keys compare by the name the metadata gives them, so `rank` and `"rank"` are one key, and so are `1` and `"1"`. An alias key compares as the scalar its anchor names. A key that is itself a list or mapping is not compared, so a repeat of one still keeps its last value. Keeping either value would publish one the author may not have meant and drop the other in silence. The finding sits on the repeated key's line and names the first occurrence's line, with each spelling when they differ. Only the block's first YAML document becomes metadata, so only its keys are compared.
 
 ## Configuration
 
