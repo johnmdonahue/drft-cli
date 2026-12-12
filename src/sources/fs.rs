@@ -153,8 +153,16 @@ fn filesystem_walker(root: &Path, policy: &IgnorePolicy) -> Walk {
         .git_global(false)
         .git_exclude(false);
 
-    if let Some(repository_root) = &policy.repository_root {
-        builder.current_dir(repository_root);
+    match &policy.repository_root {
+        Some(repository_root) => {
+            builder.current_dir(repository_root);
+        }
+        // Outside a repository no repository ignore file applies (#186). The
+        // `ignore` crate would otherwise read a `.gitignore` wherever a `.git`
+        // sits at or above it, which a cloned repository inside the tree does.
+        None => {
+            builder.git_ignore(false);
+        }
     }
     // Explicit ignore files have the lowest precedence and later files win.
     // Git's order is repository `.gitignore`, info/exclude, global excludes,
@@ -508,6 +516,29 @@ mod tests {
             !files.iter().any(|f| f.path == "ignored.md"),
             "a repository-root anchored rule must apply below the graph root"
         );
+    }
+
+    #[test]
+    fn outside_a_repository_a_nested_clones_gitignore_is_not_read() {
+        // #186: the clone's own `.gitignore` hid `hidden.md` while
+        // `config --show-ignores` reported repository ignores disabled.
+        let dir = TempDir::new().unwrap();
+        let clone = dir.path().join("clone");
+        fs::create_dir(&clone).unwrap();
+        init_git(&clone);
+        fs::write(clone.join(".gitignore"), "hidden.md\n").unwrap();
+        fs::write(clone.join("hidden.md"), "h").unwrap();
+        fs::write(clone.join("shown.md"), "s").unwrap();
+        assert!(
+            repository_root(dir.path()).is_none(),
+            "the fixture must sit outside a repository"
+        );
+
+        let files = walk(dir.path(), &[]).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"clone/shown.md"), "{paths:?}");
+        assert!(paths.contains(&"clone/hidden.md"), "{paths:?}");
+        assert!(!ignore_sources(dir.path()).unwrap().gitignore.enabled);
     }
 
     #[test]
