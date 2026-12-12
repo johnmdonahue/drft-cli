@@ -1438,6 +1438,9 @@ mod tests {
         let (message, line) = unreadable(&result);
         assert_eq!(line, Some(3));
         assert!(message.contains("`a` twice"), "{message}");
+        // An anchor on a value names a key just the same.
+        let result = parse("---\nx: &v a\na: 1\n*v : 2\n---\n");
+        assert_eq!(unreadable(&result).1, Some(4));
     }
 
     #[test]
@@ -1463,6 +1466,20 @@ mod tests {
         assert_eq!(quoted("rank"), "`rank`");
         let long = "k".repeat(100);
         assert_eq!(quoted(&long), format!("`{}…`", "k".repeat(60)));
+        // The bound counts characters, at its exact edge and past it.
+        assert_eq!(quoted(&"é".repeat(60)), format!("`{}`", "é".repeat(60)));
+        assert_eq!(quoted(&"é".repeat(61)), format!("`{}…`", "é".repeat(60)));
+    }
+
+    #[test]
+    fn the_message_bounds_the_repeated_key() {
+        let key = "k".repeat(100);
+        let result = parse(&format!("---\n{key}: 1\n{key}: 2\n---\n"));
+        let (message, _) = unreadable(&result);
+        assert!(
+            message.contains(&format!("`{}…` twice", "k".repeat(60))),
+            "{message}"
+        );
     }
 
     #[test]

@@ -290,6 +290,20 @@ fn a_repeated_key_with_a_line_break_stays_on_one_line() {
         !stdout.lines().any(|line| line.starts_with("y`")),
         "{stdout}"
     );
+
+    // The coloured renderer escapes the same way.
+    let colored = drft_bin()
+        .args([
+            "-C",
+            dir.path().to_str().unwrap(),
+            "--color",
+            "always",
+            "check",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&colored.stdout);
+    assert!(stdout.contains("`x\\ny` twice"), "{stdout}");
 }
 
 /// `unreadable-frontmatter` promotes to `error` and fails the run, and `off`
