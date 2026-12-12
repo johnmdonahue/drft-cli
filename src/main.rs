@@ -1193,12 +1193,9 @@ fn graph_key(graph_root: &Path, arg: &str) -> Option<String> {
         std::path::PathBuf::from(arg)
     };
 
-    // Keep a relative operand relative while resolving it. On Windows,
-    // `canonicalize` gives `graph_root` a verbatim prefix. Joining first and
-    // round-tripping that path through a string makes the prefix and
-    // separators part of lexical normalization, which can prevent
-    // `strip_prefix` from recognizing the graph root. Resolving the operand's
-    // own components leaves only ordinary relative ones.
+    // Resolve a relative operand by its own components, without joining it to
+    // the root: on Windows `canonicalize` gives `graph_root` a verbatim prefix
+    // that lexical normalization would then have to carry.
     if !candidate.is_absolute() {
         let mut parts = Vec::new();
         for component in candidate.components() {
@@ -1616,7 +1613,7 @@ fn resolve_namespaces(config: &Config, namespaces: &[String]) -> Result<Vec<Stri
 
 /// Resolve the positional selectors to node keys, sorted and deduped. With none,
 /// the whole node set. Each selector is a globset pattern over node keys, a bare
-/// directory (its recursive subtree), or an exact cwd-aware path.
+/// directory (its recursive subtree), or an exact path.
 fn resolve_selectors(
     composed: &drft::model::Graph,
     graph_root: &Path,
@@ -1644,7 +1641,7 @@ fn resolve_selectors(
 ///
 /// A glob selector matches its pattern against node keys, graph-root-relative like
 /// `.drft/config.toml`'s `files`/`ignore`; an empty match is a legitimate query result. A
-/// selector with no glob metacharacters is resolved cwd-aware: an exact file
+/// selector with no glob metacharacters is resolved against the start directory: an exact file
 /// resolves to itself, and a bare directory expands to its recursive subtree
 /// (`docs/` ⇒ `docs/**`) — the same set the glob spelling names, so there is no
 /// wrong spelling. An explicit path that matches nothing is a likely typo and
@@ -1686,7 +1683,7 @@ fn resolve_selector(
         .is_some_and(|node| node.fs_type() == Some("directory"));
     let is_dir = names_dir || selector.ends_with('/');
 
-    // A non-directory selector resolves only to the exact cwd-relative node.
+    // A non-directory selector resolves only to the exact node it names.
     if !is_dir
         && let Some(key) = &prefix
         && composed.nodes.contains_key(key)
@@ -1969,8 +1966,8 @@ fn run_check(
 }
 
 /// Refuse a start directory that cannot be a graph root: one that is not a
-/// directory, which would build an empty graph, or one inside a `.drft`
-/// directory, which would walk drft's own state as nodes.
+/// directory, or one with a `.drft` component, whose walk would read drft's
+/// own state as nodes.
 fn validate_root(root: &Path) -> Result<()> {
     if !root.is_dir() {
         anyhow::bail!("not a directory: {}", root.display());

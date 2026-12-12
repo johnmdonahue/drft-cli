@@ -226,6 +226,38 @@ fn init_keeps_its_exact_directory_scope() {
     );
 }
 
+/// A start directory with a `.drft` component, or one that is not a directory,
+/// is refused by every command that works on a root, and nothing is written.
+#[test]
+fn a_start_directory_that_cannot_be_a_root_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    fs::write(
+        common::config_path(dir.path()),
+        common::MARKDOWN_ONLY_CONFIG,
+    )
+    .unwrap();
+    fs::write(dir.path().join("doc.md"), "# Doc\n").unwrap();
+    let state = dir.path().join(".drft");
+    for args in [
+        &["check"][..],
+        &["init"],
+        &["graph"],
+        &["config", "--show-ignores"],
+    ] {
+        let output = run(&state, home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("inside a .drft directory"), "{stderr}");
+
+        let output = run(&dir.path().join("doc.md"), home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("not a directory"), "{stderr}");
+    }
+    assert!(!state.join(".drft").exists());
+}
+
 /// The start directory is the project. A configuration and baseline in a
 /// parent directory are not read, and the error names the directory drft ran in.
 #[test]
@@ -241,7 +273,11 @@ fn a_configuration_above_the_start_directory_is_not_read() {
     let child = dir.path().join("child");
     fs::create_dir(&child).unwrap();
 
-    for args in [&["check"][..], &["lock", "../doc.md"]] {
+    for args in [
+        &["check"][..],
+        &["lock", "../doc.md"],
+        &["config", "--show-ignores"],
+    ] {
         let output = run(&child, home.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");

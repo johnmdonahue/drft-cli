@@ -105,16 +105,15 @@ fn missing_extensionless_path_suggests_markdown_without_selecting_it() {
 }
 
 #[test]
-fn cwd_relative_miss_does_not_fall_through_to_the_graph_root() {
+fn a_subdirectory_miss_does_not_fall_through_to_the_graph_root() {
     let dir = TempDir::new().unwrap();
     fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
     fs::write(dir.path().join("README.md"), "# Root").unwrap();
-    let sub = dir.path().join("docs");
-    fs::create_dir(&sub).unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
 
     let output = drft_bin()
-        .current_dir(&sub)
-        .args(["nodes", "README.md"])
+        .current_dir(dir.path())
+        .args(["nodes", "docs/README.md"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));

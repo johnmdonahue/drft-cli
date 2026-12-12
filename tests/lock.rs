@@ -811,7 +811,8 @@ fn lock_output_survives_a_closed_pipe() {
     }
 }
 
-/// A path names only the cwd-relative node the caller supplied.
+/// A path names only the exact node the caller supplied, relative to the
+/// start directory.
 #[test]
 fn a_lock_path_does_not_fall_through_to_the_graph_root() {
     let dir = TempDir::new().unwrap();
@@ -826,12 +827,7 @@ fn a_lock_path_does_not_fall_through_to_the_graph_root() {
     lock_all(dir.path());
 
     let output = drft_bin()
-        .args([
-            "-C",
-            dir.path().join("docs").to_str().unwrap(),
-            "lock",
-            "README.md",
-        ])
+        .args(["-C", dir.path().to_str().unwrap(), "lock", "docs/README.md"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
