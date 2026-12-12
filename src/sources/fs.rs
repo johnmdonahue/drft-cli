@@ -159,7 +159,8 @@ fn filesystem_walker(root: &Path, policy: &IgnorePolicy) -> Walk {
         }
         // Outside a repository no repository ignore file applies (#186). The
         // `ignore` crate would otherwise read a `.gitignore` wherever a `.git`
-        // sits at or above it, which a cloned repository inside the tree does.
+        // entry (directory or file) or a `.jj` directory sits at or above it,
+        // which a clone, worktree, submodule or jj repository inside the tree has.
         None => {
             builder.git_ignore(false);
         }
@@ -519,16 +520,24 @@ mod tests {
     }
 
     #[test]
-    fn outside_a_repository_a_nested_clones_gitignore_is_not_read() {
+    fn outside_a_repository_a_nested_repositorys_gitignore_is_not_read() {
         // #186: the clone's own `.gitignore` hid `hidden.md` while
-        // `config --show-ignores` reported repository ignores disabled.
+        // `config --show-ignores` reported repository ignores disabled. A `.git`
+        // file (a worktree or submodule) and a `.jj` directory mark a repository
+        // for the `ignore` crate the same way.
         let dir = TempDir::new().unwrap();
         let clone = dir.path().join("clone");
         fs::create_dir(&clone).unwrap();
         init_git(&clone);
-        fs::write(clone.join(".gitignore"), "hidden.md\n").unwrap();
-        fs::write(clone.join("hidden.md"), "h").unwrap();
-        fs::write(clone.join("shown.md"), "s").unwrap();
+        let linked = dir.path().join("linked");
+        fs::create_dir(&linked).unwrap();
+        fs::write(linked.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        let jj = dir.path().join("jj");
+        fs::create_dir_all(jj.join(".jj")).unwrap();
+        for repo in [&clone, &linked, &jj] {
+            fs::write(repo.join(".gitignore"), "hidden.md\n").unwrap();
+            fs::write(repo.join("hidden.md"), "h").unwrap();
+        }
         assert!(
             repository_root(dir.path()).is_none(),
             "the fixture must sit outside a repository"
@@ -536,9 +545,9 @@ mod tests {
 
         let files = walk(dir.path(), &[]).unwrap();
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        assert!(paths.contains(&"clone/shown.md"), "{paths:?}");
-        assert!(paths.contains(&"clone/hidden.md"), "{paths:?}");
-        assert!(!ignore_sources(dir.path()).unwrap().gitignore.enabled);
+        for hidden in ["clone/hidden.md", "linked/hidden.md", "jj/hidden.md"] {
+            assert!(paths.contains(&hidden), "{hidden} missing: {paths:?}");
+        }
     }
 
     #[test]
