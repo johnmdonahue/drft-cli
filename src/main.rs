@@ -257,8 +257,7 @@ fn load_config(graph_root: &Path, hints: &mut Hints) -> Result<Config> {
 
 /// Load the configuration a caller named with `--config`: a path resolved
 /// against the start directory, or `-` for stdin. The start directory is the
-/// graph root. Nothing is discovered: no configuration above the root and no
-/// project state under `.drft/` is read.
+/// graph root, and no project state under `.drft/` is read.
 ///
 /// Refusals that depend on the parsed configuration run after its load-time
 /// hints are folded in, so an error envelope still carries them.
@@ -1184,9 +1183,9 @@ fn resolve_lock_node(
 /// identities are preserved. Returns `None` when the path resolves outside
 /// `graph_root`.
 fn graph_key(graph_root: &Path, arg: &str) -> Option<String> {
-    // `canonicalize` yields verbatim paths on Windows. Once joined to that kind
-    // of root, `/` is no longer recognized as a separator, so normalize the
-    // user-facing spelling before joining and resolving `.`/`..` components.
+    // Windows paths use `\` as their separator, and `canonicalize` yields
+    // verbatim roots there, so normalize the user-facing spelling before
+    // resolving `.`/`..` components or comparing with the root.
     let candidate = if cfg!(windows) {
         std::path::PathBuf::from(arg.replace('/', "\\"))
     } else {

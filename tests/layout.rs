@@ -284,6 +284,10 @@ fn a_configuration_above_the_start_directory_is_not_read() {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("no .drft/config.toml in"), "{stderr}");
         assert!(stderr.contains("child"), "{stderr}");
+        assert!(
+            stderr.contains("Run drft from the project root, with paths relative to it; if this directory is the project root, run `drft init`."),
+            "{stderr}"
+        );
     }
     assert!(!dir.path().join(".drft/lock.toml").exists());
     assert!(!child.join(".drft").exists());

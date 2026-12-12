@@ -235,7 +235,7 @@ impl Config {
         let config_path = crate::layout::config_path(root);
         if !crate::layout::current_config_exists(root)? {
             anyhow::bail!(
-                "no .drft/config.toml in {}; drft reads it only from the directory it runs in. Run drft from the project root, with paths relative to it, or run `drft init` here. To read this directory without project state, name a configuration with --config",
+                "no .drft/config.toml in {}; drft reads it only from the directory it runs in. Run drft from the project root, with paths relative to it; if this directory is the project root, run `drft init`. To read this directory without project state, name a configuration with --config",
                 root.display()
             );
         }
