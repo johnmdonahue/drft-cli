@@ -374,6 +374,7 @@ fn missing_keys(
         .flatten()
         .filter(|finding| finding["name"] == "missing-key")
         .map(|finding| {
+            assert_eq!(finding["_graphs"], serde_json::json!(["@tasks"]));
             (
                 finding["subject"].as_str().unwrap().to_string(),
                 finding["message"].as_str().unwrap().to_string(),
@@ -385,8 +386,8 @@ fn missing_keys(
 
 /// `required_keys` reports each file in the graph's scope that lacks a declared
 /// key. A file with no block lacks every key; a null, empty or blank value
-/// counts as missing; a block nothing could read is left to
-/// `unreadable-frontmatter`; `missing-key` promotes to `error`.
+/// counts as missing; a read failure on the file stands in for it when at least
+/// as severe; `missing-key` promotes to `error`.
 #[test]
 fn missing_key_reports_files_in_scope_and_is_configurable() {
     let dir = TempDir::new().unwrap();
@@ -416,6 +417,9 @@ fn missing_key_reports_files_in_scope_and_is_configurable() {
     }
     // Outside the graph's scope, so never checked.
     fs::write(dir.path().join("notes.md"), "# Notes\n").unwrap();
+    // A symlink node is not a file the graph reads, so it is not checked.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("bare.md", tasks.join("link.md")).unwrap();
 
     let (code, missing) = missing_keys(dir.path(), "", &["check"]);
     assert_eq!(code, Some(0));
@@ -440,12 +444,50 @@ fn missing_key_reports_files_in_scope_and_is_configurable() {
     sorted.sort();
     assert_eq!(sorted, expected);
 
-    let (code, _) = missing_keys(
+    // Promoted alone, `missing-key` outranks the read failures, so a file whose
+    // block or bytes could not be read still fails the gate.
+    let (code, missing) = missing_keys(
         dir.path(),
         "\n[rules]\nmissing-key = \"error\"\n",
         &["check"],
     );
     assert_eq!(code, Some(1));
+    let subjects: Vec<&str> = missing.iter().map(|(path, _)| path.as_str()).collect();
+    assert!(subjects.contains(&"tasks/broken.md"), "{subjects:?}");
+    assert!(subjects.contains(&"tasks/latin.md"), "{subjects:?}");
+
+    // At equal severity the read failure stands in.
+    let (_, missing) = missing_keys(
+        dir.path(),
+        "\n[rules]\nmissing-key = \"error\"\nunreadable-frontmatter = \"error\"\nunreadable-text = \"error\"\n",
+        &["check"],
+    );
+    let subjects: Vec<&str> = missing.iter().map(|(path, _)| path.as_str()).collect();
+    assert!(!subjects.contains(&"tasks/broken.md"), "{subjects:?}");
+    assert!(!subjects.contains(&"tasks/latin.md"), "{subjects:?}");
+}
+
+/// A file in scope that drft cannot read from disk carries no keys, so it is
+/// reported rather than passing in silence.
+#[cfg(unix)]
+#[test]
+fn a_file_drft_cannot_read_lacks_every_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let tasks = dir.path().join("tasks");
+    fs::create_dir(&tasks).unwrap();
+    let locked = tasks.join("locked.md");
+    fs::write(&locked, "---\ntitle: A\nstatus: open\n---\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let (_, missing) = missing_keys(dir.path(), "", &["check"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        missing,
+        vec![(
+            "tasks/locked.md".to_string(),
+            "lacks `title`, `status`, required by @tasks".to_string()
+        )]
+    );
 }
 
 /// A missing key says nothing about whether a dependency read is complete, so

@@ -39,9 +39,8 @@ pub fn run(
     config: &Config,
     build_findings: Vec<Finding>,
 ) -> Vec<Finding> {
-    let required = required::evaluate(graph, config, &build_findings);
     let mut findings = build_findings;
-    findings.extend(required);
+    findings.extend(required::evaluate(graph, config));
     if let Baseline::Kept(lock) = baseline {
         findings.extend(history(graph, lock));
     }
@@ -117,8 +116,9 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
         true
     });
 
-    // An unlocked node subsumes its outbound `new-edge` findings: the node having
-    // no baseline is the one fact behind every one of them.
+    // A standing finding subsumes another on the same subject when one fact lies
+    // behind both: an unlocked node is why each of its outbound edges is new, and
+    // a file whose metadata could not be read is why it lacks required keys.
     //
     // Decided here rather than where the findings are derived, and only over what
     // survived the filter above. Subsuming earlier meant that silencing
@@ -131,12 +131,24 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
     // `new-edge` would stop failing without anything saying so, which is the shape
     // of failure this whole change exists to remove. So a finding is only
     // subsumed by one at least as severe as itself.
-    let subsuming: std::collections::HashMap<String, RuleSeverity> = findings
-        .iter()
-        .filter(|f| f.name == "unlocked-node")
-        .map(|f| (f.subject.clone(), f.severity))
-        .collect();
-    if !subsuming.is_empty() {
+    const SUBSUMES: &[(&str, &str)] = &[
+        ("unlocked-node", "new-edge"),
+        ("unreadable-frontmatter", "missing-key"),
+        ("unreadable-text", "missing-key"),
+    ];
+    let mut standing: std::collections::HashMap<(&str, String), RuleSeverity> =
+        std::collections::HashMap::new();
+    for finding in &findings {
+        for (_, subsumed) in SUBSUMES.iter().filter(|(by, _)| *by == finding.name) {
+            let severity = standing
+                .entry((subsumed, finding.subject.clone()))
+                .or_insert(finding.severity);
+            if finding.severity == RuleSeverity::Error {
+                *severity = RuleSeverity::Error;
+            }
+        }
+    }
+    if !standing.is_empty() {
         // Only Warn and Error can reach here — the filter above dropped every Off
         // finding — but the Off arm is written out rather than assumed, so the
         // rule stays true if that filter ever moves.
@@ -146,10 +158,9 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
             RuleSeverity::Off => false,
         };
         findings.retain(|f| {
-            f.name != "new-edge"
-                || !subsuming
-                    .get(&f.subject)
-                    .is_some_and(|standing| at_least_as_severe(*standing, f.severity))
+            !standing
+                .get(&(f.name.as_str(), f.subject.clone()))
+                .is_some_and(|standing| at_least_as_severe(*standing, f.severity))
         });
     }
 

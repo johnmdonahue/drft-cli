@@ -1,8 +1,6 @@
 //! `missing-key`: each file in a frontmatter graph's scope that lacks one of the
 //! graph's `required_keys`, read from the composed graph's metadata.
 
-use std::collections::HashSet;
-
 use serde_json::{Map, Value};
 
 use crate::config::{Config, compile_globs};
@@ -11,14 +9,11 @@ use crate::model::{Graph, namespace};
 
 pub const MISSING_KEY: &str = "missing-key";
 
-/// Rules that already report a file whose metadata a graph could not read.
-/// Listing every key such a file lacks would restate one defect as many.
-const READ_FAILURES: &[&str] = &["unreadable-frontmatter", "unreadable-text"];
-
 /// Check every file node each graph's `files` globs match. A file whose block
 /// the graph read carries it under the graph's namespace; any other file,
-/// one with no block included, carries no keys at all.
-pub fn evaluate(graph: &Graph, config: &Config, build_findings: &[Finding]) -> Vec<Finding> {
+/// one with no block included, carries no keys at all. Where a read failure on
+/// the same file explains the missing keys, `apply_policy` lets it stand in.
+pub fn evaluate(graph: &Graph, config: &Config) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (name, graph_config) in &config.graphs {
         if graph_config.required_keys.is_empty() {
@@ -27,18 +22,9 @@ pub fn evaluate(graph: &Graph, config: &Config, build_findings: &[Finding]) -> V
         let namespace = namespace(name);
         let scope = compile_globs(&graph_config.files)
             .expect("graph globs compile when the graph is built, before any rule runs");
-        let unread: HashSet<&str> = build_findings
-            .iter()
-            .filter(|finding| {
-                READ_FAILURES.contains(&finding.name.as_str())
-                    && finding.graphs.contains(&namespace)
-            })
-            .map(|finding| finding.subject.as_str())
-            .collect();
 
         for (path, node) in &graph.nodes {
             if node.fs_type() != Some("file")
-                || unread.contains(path.as_str())
                 || scope.as_ref().is_some_and(|scope| !scope.is_match(path))
             {
                 continue;

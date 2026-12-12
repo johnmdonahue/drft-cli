@@ -360,9 +360,8 @@ impl Config {
                         );
                     }
                 }
-                // A required key is matched literally against a top-level key, so
-                // an empty name can never be satisfied, and a repeat would report
-                // one missing key twice.
+                // An empty name is a slip rather than a key an author means to
+                // require, and a repeat would report one missing key twice.
                 let required_keys = raw.required_keys.unwrap_or_default();
                 for (index, key) in required_keys.iter().enumerate() {
                     if key.is_empty() {
