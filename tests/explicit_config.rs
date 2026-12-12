@@ -121,8 +121,7 @@ fn a_named_configuration_never_opens_project_state() {
     // Every state file a project-mode run would read is a named pipe, so opening
     // any of them blocks.
     let temp = TempDir::new().unwrap();
-    let parent = temp.path().join("parent");
-    let root = parent.join("proj");
+    let root = temp.path().join("proj");
     fs::create_dir_all(root.join(".drft")).unwrap();
     mkfifo(&root.join(".drft/config.toml"));
     mkfifo(&root.join(".drft/lock.toml"));
