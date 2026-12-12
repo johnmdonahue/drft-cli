@@ -140,12 +140,9 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
         std::collections::HashMap::new();
     for finding in &findings {
         for (_, subsumed) in SUBSUMES.iter().filter(|(by, _)| *by == finding.name) {
-            let severity = standing
-                .entry((subsumed, finding.subject.clone()))
-                .or_insert(finding.severity);
-            if finding.severity == RuleSeverity::Error {
-                *severity = RuleSeverity::Error;
-            }
+            // A rule raises every finding at its one configured severity, and no
+            // subject carries two different standing rules, so one insert holds.
+            standing.insert((subsumed, finding.subject.clone()), finding.severity);
         }
     }
     if !standing.is_empty() {
