@@ -1,5 +1,7 @@
 //! `missing-key`: each file in a frontmatter graph's scope that lacks one of the
-//! graph's `required_keys`, read from the composed graph's metadata.
+//! graph's `required_keys`, read from the composed graph's metadata. Only the
+//! key's presence is checked: a key with any value, null or empty included,
+//! passes. What a value may hold is a separate question.
 
 use serde_json::{Map, Value};
 
@@ -44,26 +46,12 @@ pub fn evaluate(graph: &Graph, config: &Config) -> Vec<Finding> {
 }
 
 /// Name each required key `block` lacks, in declared order, or `None` when it
-/// has them all. A null or empty value counts as missing, because it records
-/// that nothing was written; such a key is marked `(empty)`.
+/// has them all.
 fn missing_keys(block: Option<&Map<String, Value>>, required_keys: &[String]) -> Option<String> {
     let missing: Vec<String> = required_keys
         .iter()
-        .filter_map(|key| match block.and_then(|block| block.get(key)) {
-            None => Some(format!("`{key}`")),
-            Some(value) if is_empty(value) => Some(format!("`{key}` (empty)")),
-            Some(_) => None,
-        })
+        .filter(|key| !block.is_some_and(|block| block.contains_key(key.as_str())))
+        .map(|key| format!("`{key}`"))
         .collect();
     (!missing.is_empty()).then(|| missing.join(", "))
-}
-
-fn is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::String(text) => text.trim().is_empty(),
-        Value::Array(items) => items.is_empty(),
-        Value::Object(map) => map.is_empty(),
-        Value::Bool(_) | Value::Number(_) => false,
-    }
 }
