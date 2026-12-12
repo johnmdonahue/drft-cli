@@ -1,6 +1,6 @@
 //! `--config <path|->`: a configuration the caller names, read at call time.
-//! The start directory is the graph root, nothing under `.drft/` or above the
-//! root is read, and the run keeps no baseline.
+//! The start directory is the graph root, nothing is discovered above it or
+//! read from `.drft/`, and the run keeps no baseline.
 
 mod common;
 
@@ -119,7 +119,9 @@ fn mkfifo(path: &Path) {
 #[test]
 fn a_named_configuration_never_opens_project_state_or_walks_up() {
     // Every state file a project-mode run would read is a named pipe, so opening
-    // any of them blocks. The parent also carries one, so discovery blocks too.
+    // any of them blocks. Discovery only stats paths, so the pipes do not catch
+    // it; `a_named_configuration_roots_at_the_start_directory_inside_a_project`
+    // does.
     let temp = TempDir::new().unwrap();
     let parent = temp.path().join("parent");
     let root = parent.join("proj");
@@ -176,6 +178,43 @@ fn a_named_configuration_never_opens_project_state_or_walks_up() {
         ],
     );
     assert_eq!(node_ids(&nodes), ["a.md", "b.md", "drft.toml"]);
+}
+
+#[test]
+fn a_named_configuration_roots_at_the_start_directory_inside_a_project() {
+    // Discovery from `proj/sub` would root at `proj`, whose configuration
+    // declares a different graph.
+    let temp = TempDir::new().unwrap();
+    let proj = temp.path().join("proj");
+    let sub = proj.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(
+        common::config_path(&proj),
+        "[graphs.project]\nparser = \"markdown\"\n",
+    )
+    .unwrap();
+    fs::write(proj.join("top.md"), "# Top\n").unwrap();
+    fs::write(sub.join("x.md"), "# X\n").unwrap();
+    let spec = temp.path().join("spec.toml");
+    fs::write(&spec, SPEC).unwrap();
+
+    let output = run_in(
+        &sub,
+        &[
+            "--config",
+            spec.to_str().unwrap(),
+            "nodes",
+            "--all",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(node_ids(&output), ["x.md"]);
+    assert!(
+        json(&output.stdout)["nodes"][0]["metadata"]
+            .get("@markdown")
+            .is_some()
+    );
 }
 
 #[cfg(unix)]
@@ -275,7 +314,13 @@ fn a_named_configuration_that_requires_a_baseline_fails_closed() {
         "no-baseline = \"error\"",
         "no-baseline = { severity = \"error\" }",
     ] {
-        fs::write(root.join("spec.toml"), format!("{SPEC}\n[rules]\n{rule}\n")).unwrap();
+        // The usage section's hint is raised while loading, before the refusal,
+        // and must reach the error envelope.
+        fs::write(
+            root.join("spec.toml"),
+            format!("{SPEC}\n[rules]\n{rule}\n\n[experimental.usage]\n"),
+        )
+        .unwrap();
         for args in [
             &["check"][..],
             &["impact", "a.md"],
@@ -294,6 +339,13 @@ fn a_named_configuration_that_requires_a_baseline_fails_closed() {
                     .contains("no-baseline = \"error\""),
                 "{rule} {args:?}: {envelope}"
             );
+            if args != ["config", "--show-ignores"] {
+                assert_eq!(
+                    hint_loci(&envelope, "inert-usage-section"),
+                    ["experimental.usage"],
+                    "{rule} {args:?}"
+                );
+            }
         }
     }
 
@@ -489,14 +541,21 @@ fn stdin_supplies_a_configuration_and_refuses_to_run_on_nothing() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(json(&output.stdout)["edges"].as_array().unwrap().len(), 1);
 
-    let empty = run_with_stdin(root, &["--config", "-", "--format", "json", "check"], "");
-    let envelope = assert_refused_in_json(&empty);
-    assert!(
-        envelope["error"]
-            .as_str()
-            .unwrap()
-            .contains("read nothing from stdin")
-    );
+    for nothing in ["", "\n", " \t\r\n"] {
+        let output = run_with_stdin(
+            root,
+            &["--config", "-", "--format", "json", "check"],
+            nothing,
+        );
+        let envelope = assert_refused_in_json(&output);
+        assert!(
+            envelope["error"]
+                .as_str()
+                .unwrap()
+                .contains("read nothing but whitespace from stdin"),
+            "{nothing:?}: {envelope}"
+        );
+    }
 
     // An empty file is still a valid configuration: an fs-only graph.
     fs::write(root.join("empty.toml"), "").unwrap();

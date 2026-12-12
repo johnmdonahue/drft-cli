@@ -258,15 +258,17 @@ fn load_config(graph_root: &Path, hints: &mut Hints) -> Result<Config> {
 
 /// Load the configuration a caller named with `--config`: a path resolved
 /// against the start directory, or `-` for stdin. The start directory is the
-/// graph root, and nothing under `.drft/` or above the root is read.
+/// graph root. Nothing is discovered: no configuration above the root and no
+/// project state under `.drft/` is read.
 ///
 /// Refusals that depend on the parsed configuration run after its load-time
 /// hints are folded in, so an error envelope still carries them.
 fn load_explicit(root: &Path, spec: &Path, hints: &mut Hints) -> Result<Config> {
-    // Discovery refuses these by accident, through probing `<root>/.drft`. An
-    // explicit run probes nothing, so it has to say so itself: a file root
-    // would build an empty graph, and a root inside `.drft` would walk drft's
-    // own state as nodes.
+    // Discovery never builds these roots: it fails on a file root while probing
+    // `<root>/.drft`, and climbs out of a `.drft` start to the enclosing project.
+    // An explicit run probes nothing, so it refuses both itself. Otherwise a
+    // file root would build an empty graph, and a root inside `.drft` would walk
+    // drft's own state as nodes.
     if !root.is_dir() {
         anyhow::bail!("not a directory: {}", root.display());
     }
@@ -289,11 +291,12 @@ fn load_explicit(root: &Path, spec: &Path, hints: &mut Hints) -> Result<Config> 
         stdin
             .read_to_string(&mut content)
             .context("failed to read the configuration from stdin")?;
-        // An empty file is a valid configuration. Empty stdin is far more often
-        // a pipe that delivered nothing, and running on defaults would answer as
-        // if it had worked.
-        if content.is_empty() {
-            anyhow::bail!("--config - read nothing from stdin");
+        // An empty file is a valid configuration. Stdin with nothing but
+        // whitespace is far more often a pipe that delivered nothing, such as
+        // `echo "$UNSET"`, and running on defaults would answer as if it had
+        // worked.
+        if content.trim().is_empty() {
+            anyhow::bail!("--config - read nothing but whitespace from stdin");
         }
         (content, "<stdin>".to_string())
     } else {

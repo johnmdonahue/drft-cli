@@ -16,8 +16,8 @@ pub struct Cli {
     pub directory: Option<PathBuf>,
 
     /// Read the configuration from <PATH>, or `-` for stdin, instead of
-    /// discovering .drft/config.toml. The start directory becomes the graph root,
-    /// and no baseline is read or written.
+    /// discovering .drft/config.toml. A relative path resolves against the start
+    /// directory, which becomes the graph root; no baseline is read or written.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
