@@ -385,15 +385,15 @@ fn missing_keys(
 }
 
 /// `required_keys` reports each file in the graph's scope that lacks a declared
-/// key. A file with no block lacks every key; a null, empty or blank value
-/// counts as missing; a read failure on the file stands in for it when at least
-/// as severe; `missing-key` promotes to `error`.
+/// key. A file with no block lacks every key; a key with any value, null or
+/// empty included, is present; a read failure on the file stands in for it when
+/// at least as severe; `missing-key` promotes to `error`.
 #[test]
 fn missing_key_reports_files_in_scope_and_is_configurable() {
     let dir = TempDir::new().unwrap();
     let tasks = dir.path().join("tasks");
     fs::create_dir(&tasks).unwrap();
-    // Any value that is not empty counts, whatever its type.
+    // Any value counts, whatever its type.
     fs::write(tasks.join("done.md"), "---\ntitle: 0\nstatus: false\n---\n").unwrap();
     fs::write(tasks.join("bare.md"), "# No block\n").unwrap();
     fs::write(tasks.join("fences.md"), "---\n---\n# Empty block\n").unwrap();
@@ -423,19 +423,13 @@ fn missing_key_reports_files_in_scope_and_is_configurable() {
 
     let (code, missing) = missing_keys(dir.path(), "", &["check"]);
     assert_eq!(code, Some(0));
+    // Each null and empty spelling is present: the rule asks whether the key
+    // exists, not what it holds.
     let every = "lacks `title`, `status`, required by @tasks";
-    let empty = "lacks `title` (empty), required by @tasks";
     let expected: Vec<(String, String)> = [
         ("tasks/bare.md", every),
-        ("tasks/blank.md", empty),
         ("tasks/fences.md", every),
-        ("tasks/list.md", empty),
-        ("tasks/map.md", empty),
-        ("tasks/null.md", empty),
         ("tasks/other.md", every),
-        ("tasks/quotes.md", empty),
-        ("tasks/spaces.md", empty),
-        ("tasks/tilde.md", empty),
     ]
     .into_iter()
     .map(|(path, message)| (path.to_string(), message.to_string()))

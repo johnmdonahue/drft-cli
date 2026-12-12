@@ -2,6 +2,12 @@
 
 All notable changes to drft are documented here.
 
+## Unreleased
+
+### Changed
+
+- **`required_keys` checks that a key is present, whatever its value** (#199). In 0.21.0 a key whose value was null, empty, or blank counted as missing, so a deliberate empty value such as `needs: ""` read the same as a forgotten key. Now a key with any value passes, null and `""` included, and `missing-key` fires only when the key is absent or the file has no frontmatter block. The `(empty)` marking is gone from its message. Whether a value may be empty is a separate question that `required_keys` does not answer.
+
 ## 0.21.0 (2026-12-11)
 
 ### Added
