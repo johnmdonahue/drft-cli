@@ -287,6 +287,7 @@ mod tests {
                 parser: "frontmatter".into(),
                 files: vec!["*.md".into()],
                 edge_keys: vec!["sources".into()],
+                required_keys: Vec::new(),
             },
         );
         let mut hints = Hints::default();

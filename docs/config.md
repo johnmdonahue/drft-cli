@@ -89,11 +89,12 @@ parser = "frontmatter"
 files = ["**/*.md"]
 ```
 
-| Field       | Required | Default       | Description                                                        |
-| ----------- | -------- | ------------- | ------------------------------------------------------------------ |
-| `parser`    | yes      | —             | How to interpret the files (see [parsers](parsers/README.md))      |
-| `files`     | no       | `["**/*.md"]` | Globs scoping which files the parser reads                         |
-| `edge_keys` | no       | none          | `frontmatter` only — the frontmatter keys whose values yield edges |
+| Field           | Required | Default       | Description                                                            |
+| --------------- | -------- | ------------- | ---------------------------------------------------------------------- |
+| `parser`        | yes      | —             | How to interpret the files (see [parsers](parsers/README.md))          |
+| `files`         | no       | `["**/*.md"]` | Globs scoping which files the parser reads                             |
+| `edge_keys`     | no       | none          | `frontmatter` only — the frontmatter keys whose values yield edges     |
+| `required_keys` | no       | none          | `frontmatter` only — the top-level keys every file in scope must carry |
 
 `edge_keys` names what the graph tracks: every string value reachable through one of those keys is an edge, and every other field is node metadata. drft never decides whether a value looks like a path, so a value naming nothing that resolves raises `unresolved-edge` rather than disappearing.
 
@@ -102,6 +103,14 @@ Omitting it is a supported shape — a frontmatter graph may exist purely to see
 Declaring keys states an expectation the corpus can fail to meet, and that is the state worth reporting: a graph declaring `edge_keys` that ends up with no edges raises an `edge-keys-matched-nothing` hint. A misspelled key otherwise produces a graph tracking nothing while the config says otherwise, at exit 0.
 
 It applies to the `frontmatter` parser only — `markdown` has no keyed structure — and declaring it elsewhere is a config error. See [the frontmatter parser](parsers/frontmatter.md#naming-the-keys-that-yield-edges).
+
+`required_keys` names the top-level keys every file in the graph's scope must carry. Each file that lacks one raises `missing-key`, which names the keys it lacks and the graph that requires them:
+
+- A file with no frontmatter block, or one drft could not read from disk, lacks every key.
+- A key whose value is null, empty, or only whitespace (`title:`, `~`, `""`, `" "`, `[]`, `{}`) counts as missing and is marked `(empty)`. Values are read from the node's metadata, where a number JSON cannot carry, such as `.inf`, is null.
+- A file whose block cannot be read as YAML, or whose bytes are not UTF-8, raises `unreadable-frontmatter` or `unreadable-text`. That finding stands in for `missing-key` when it is at least as severe, so promoting `missing-key` alone to `error` still fails on such a file.
+
+Keys are matched literally against the keys the node's metadata records: `meta.owner` names a top-level key with a dot in it, not a nested one, and a key written as `~:` is recorded as `null`. Only presence is checked, not a value's type or shape. An empty or repeated entry is a config error. Like `edge_keys`, it applies to the `frontmatter` parser only.
 
 These are the only accepted keys. Any other key is a config error naming the key and the accepted set. A graph table that parses is read as a graph that works, so an option drft does not support fails loudly rather than being silently discarded.
 

@@ -40,6 +40,9 @@ pub struct GraphConfig {
     /// graph emits none — a supported shape, since a frontmatter graph may exist
     /// purely to seed node metadata.
     pub edge_keys: Vec<String>,
+    /// `frontmatter` only: the top-level keys every file in scope must carry,
+    /// checked by `missing-key`. Empty means nothing is required.
+    pub required_keys: Vec<String>,
 }
 
 /// `deny_unknown_fields` so a key the parser does not support is a hard error
@@ -51,6 +54,7 @@ struct RawGraph {
     files: Option<Vec<String>>,
     parser: String,
     edge_keys: Option<Vec<String>>,
+    required_keys: Option<Vec<String>>,
 }
 
 // ── Rule config ────────────────────────────────────────────────
@@ -178,6 +182,7 @@ const BUILTIN_RULES: &[&str] = &[
     "no-baseline",
     "unreadable-frontmatter",
     "unreadable-text",
+    "missing-key",
 ];
 
 /// Parsers a graph may declare. `fs` is the implicit base graph (a provider, not
@@ -189,8 +194,9 @@ const KNOWN_PARSERS: &[&str] = &["markdown", "frontmatter"];
 /// YAML — is not a claim about what a file can be cited by.
 const PARSERS_WITH_ANCHORS: &[&str] = &["markdown"];
 
-/// Parsers that accept `edge_keys`. Markdown has no keyed structure to scope.
-const PARSERS_WITH_EDGE_KEYS: &[&str] = &["frontmatter"];
+/// Parsers that accept `edge_keys` and `required_keys`. Markdown has no keyed
+/// structure to scope.
+const PARSERS_WITH_KEYS: &[&str] = &["frontmatter"];
 
 /// Graph names reserved for drft's implicit graphs. Declaring one would collide
 /// with the core `@fs` namespace at compose and overwrite its `type`/`hash`.
@@ -338,16 +344,32 @@ impl Config {
                         KNOWN_PARSERS.join(", ")
                     );
                 }
-                // `edge_keys` scopes a keyed structure; only the frontmatter
-                // parser has one. Accepting it elsewhere would reintroduce exactly
-                // the silent no-op that made it unfindable in the first place (#71).
-                if raw.edge_keys.is_some() && !PARSERS_WITH_EDGE_KEYS.contains(&raw.parser.as_str())
-                {
-                    anyhow::bail!(
-                        "`edge_keys` is not supported by the \"{}\" parser in graph \"{name}\" (supported: {})",
-                        raw.parser,
-                        PARSERS_WITH_EDGE_KEYS.join(", ")
-                    );
+                // `edge_keys` and `required_keys` scope a keyed structure; only
+                // the frontmatter parser has one. Accepting either elsewhere would
+                // reintroduce exactly the silent no-op that made `edge_keys`
+                // unfindable in the first place (#71).
+                for (field, declared) in [
+                    ("edge_keys", raw.edge_keys.is_some()),
+                    ("required_keys", raw.required_keys.is_some()),
+                ] {
+                    if declared && !PARSERS_WITH_KEYS.contains(&raw.parser.as_str()) {
+                        anyhow::bail!(
+                            "`{field}` is not supported by the \"{}\" parser in graph \"{name}\" (supported: {})",
+                            raw.parser,
+                            PARSERS_WITH_KEYS.join(", ")
+                        );
+                    }
+                }
+                // An empty name is a slip rather than a key an author means to
+                // require, and a repeat would report one missing key twice.
+                let required_keys = raw.required_keys.unwrap_or_default();
+                for (index, key) in required_keys.iter().enumerate() {
+                    if key.is_empty() {
+                        anyhow::bail!("`required_keys` in graph \"{name}\" names an empty key");
+                    }
+                    if required_keys[..index].contains(key) {
+                        anyhow::bail!("`required_keys` in graph \"{name}\" names \"{key}\" twice");
+                    }
                 }
                 config.graphs.insert(
                     name,
@@ -355,6 +377,7 @@ impl Config {
                         files: raw.files.unwrap_or_else(|| vec![DEFAULT_FILES.to_string()]),
                         parser: raw.parser,
                         edge_keys: raw.edge_keys.unwrap_or_default(),
+                        required_keys,
                     },
                 );
             }
@@ -716,6 +739,38 @@ mod tests {
         let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
         assert!(
             err.contains("not supported by the \"markdown\" parser"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn required_keys_must_name_distinct_keys() {
+        for (keys, expected) in [
+            ("[\"\"]", "names an empty key"),
+            ("[\"title\", \"title\"]", "names \"title\" twice"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            fs::write(
+                config_path(dir.path()),
+                format!("[graphs.fm]\nparser = \"frontmatter\"\nrequired_keys = {keys}\n"),
+            )
+            .unwrap();
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(err.contains(expected), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn required_keys_on_markdown_parser_errors() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            "[graphs.md]\nparser = \"markdown\"\nrequired_keys = [\"title\"]\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+        assert!(
+            err.contains("`required_keys` is not supported by the \"markdown\" parser"),
             "got: {err}"
         );
     }
