@@ -8,6 +8,10 @@ All notable changes to drft are documented here.
 
 - **`--config <path>` and `--config -` name a configuration at call time** (#188). drft builds the graph from the start directory and the named configuration, read from a file or stdin, without discovering `.drft/config.toml`. Such a run reads no project state under `.drft/` and keeps no baseline: the staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option. A configuration that promotes `no-baseline` to `error` exits 2. A promoted staleness rule raises the new `inert-history-rule` hint, and an `[experimental.usage]` section raises `inert-usage-section`, because only a discovered project configuration can opt into usage collection. The missing-configuration error now names `--config`, and the invalid-graph-name error names the configuration's full path, as the other parse errors already did.
 
+### Breaking changes
+
+- **drft refuses a `.drft/lock.toml` symlink.** drft read the baseline through such a link, so a cloned repository could make it read whatever the link named: a link to a device made every command that reads project state hang or exhaust memory. drft now exits 2 before reading project state when the lockfile is a symlink, including under a spelling a case-insensitive filesystem treats as the same name. `drft lock` already replaced such a link with a regular file on its first write, so a working setup never depended on one.
+
 ### Fixes
 
 - **A frontmatter key named twice no longer keeps its last value in silence** (#187). A mapping that names one key twice, at any depth, now raises `unreadable-frontmatter` on the repeated key's line, naming the first occurrence. Like any other block drft cannot read, it contributes no metadata and no edges. Keys compare by the name the metadata gives them, so `1` and `"1"` also collide, and an alias key compares as the scalar it names. A key that is itself a list or mapping is not compared. Text output now also escapes control characters in finding messages, which can carry a key's text.

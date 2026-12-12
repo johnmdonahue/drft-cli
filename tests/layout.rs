@@ -23,6 +23,34 @@ fn run(root: &std::path::Path, home: &std::path::Path, args: &[&str]) -> std::pr
         .unwrap()
 }
 
+/// `run`, failing the test instead of hanging when the command blocks — as one
+/// reading a named pipe does.
+#[cfg(unix)]
+fn run_bounded(
+    root: &std::path::Path,
+    home: &std::path::Path,
+    args: &[&str],
+) -> std::process::Output {
+    let mut child = drft_bin()
+        .env("HOME", home)
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .args(["-C", root.to_str().unwrap()])
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("{args:?} blocked reading through the lockfile link");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn every_repository_command_rejects_the_legacy_layout_without_mutation() {
     let dir = TempDir::new().unwrap();
@@ -298,6 +326,81 @@ fn absolute_operands_match_a_canonicalized_graph_root() {
             .unwrap()
             .contains("path = \"doc.md\"")
     );
+}
+
+/// A `.drft/lock.toml` symlink is refused before any read, whatever it names.
+/// The configuration symlink beside it, which dx-style mounts rely on, still
+/// loads.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_lockfile_is_refused_before_any_command_reads_it() {
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let state = project.path().join(".drft");
+    fs::create_dir(&state).unwrap();
+    fs::write(
+        outside.path().join("config.toml"),
+        common::MARKDOWN_ONLY_CONFIG,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("config.toml"),
+        state.join("config.toml"),
+    )
+    .unwrap();
+    fs::write(project.path().join("doc.md"), "# Doc\n").unwrap();
+
+    // Unlinked lockfile: the configuration link works.
+    let ok = run(project.path(), home.path(), &["check"]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // A named pipe as the target: any read through the link would block.
+    let pipe = outside.path().join("lock.toml");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::os::unix::fs::symlink(&pipe, state.join("lock.toml")).unwrap();
+
+    for args in [
+        &["check"][..],
+        &["graph"],
+        &["nodes", "--all"],
+        &["edges", "--all"],
+        &["impact", "doc.md"],
+        &["lock", "--all"],
+        &["lock", "doc.md"],
+        &["config", "--show-ignores"],
+    ] {
+        let output = run_bounded(project.path(), home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("`.drft/lock.toml` is a symlink"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        fs::symlink_metadata(state.join("lock.toml"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "a refused lock must not replace the link"
+    );
+
+    // The refusal wins over a missing configuration.
+    fs::remove_file(state.join("config.toml")).unwrap();
+    let missing = run_bounded(project.path(), home.path(), &["check"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("`.drft/lock.toml` is a symlink"));
 }
 
 #[cfg(unix)]
