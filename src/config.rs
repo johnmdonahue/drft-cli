@@ -360,13 +360,25 @@ impl Config {
                         );
                     }
                 }
+                // A required key is matched literally against a top-level key, so
+                // an empty name can never be satisfied, and a repeat would report
+                // one missing key twice.
+                let required_keys = raw.required_keys.unwrap_or_default();
+                for (index, key) in required_keys.iter().enumerate() {
+                    if key.is_empty() {
+                        anyhow::bail!("`required_keys` in graph \"{name}\" names an empty key");
+                    }
+                    if required_keys[..index].contains(key) {
+                        anyhow::bail!("`required_keys` in graph \"{name}\" names \"{key}\" twice");
+                    }
+                }
                 config.graphs.insert(
                     name,
                     GraphConfig {
                         files: raw.files.unwrap_or_else(|| vec![DEFAULT_FILES.to_string()]),
                         parser: raw.parser,
                         edge_keys: raw.edge_keys.unwrap_or_default(),
-                        required_keys: raw.required_keys.unwrap_or_default(),
+                        required_keys,
                     },
                 );
             }
@@ -730,6 +742,23 @@ mod tests {
             err.contains("not supported by the \"markdown\" parser"),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn required_keys_must_name_distinct_keys() {
+        for (keys, expected) in [
+            ("[\"\"]", "names an empty key"),
+            ("[\"title\", \"title\"]", "names \"title\" twice"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            fs::write(
+                config_path(dir.path()),
+                format!("[graphs.fm]\nparser = \"frontmatter\"\nrequired_keys = {keys}\n"),
+            )
+            .unwrap();
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(err.contains(expected), "got: {err}");
+        }
     }
 
     #[test]

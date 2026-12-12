@@ -352,48 +352,26 @@ fn unreadable_frontmatter_severity_is_configurable() {
     );
 }
 
-/// `required_keys` reports each file in the graph's scope that lacks a declared
-/// key, a file with no block included; `missing-key` promotes to `error`.
-#[test]
-fn missing_key_reports_files_in_scope_and_is_configurable() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir(dir.path().join("tasks")).unwrap();
-    fs::write(
-        dir.path().join("tasks/done.md"),
-        "---\ntitle: Done\nstatus: closed\n---\n",
-    )
-    .unwrap();
-    fs::write(dir.path().join("tasks/bare.md"), "# No block\n").unwrap();
-    fs::write(
-        dir.path().join("tasks/empty.md"),
-        "---\ntitle:\nstatus: open\n---\n",
-    )
-    .unwrap();
-    // Outside the graph's scope, so never checked.
-    fs::write(dir.path().join("notes.md"), "# Notes\n").unwrap();
+const TASKS_GRAPH: &str = "[graphs.tasks]\nparser = \"frontmatter\"\nfiles = [\"tasks/*.md\"]\nrequired_keys = [\"title\", \"status\"]\n";
 
-    let graph = "[graphs.tasks]\nparser = \"frontmatter\"\nfiles = [\"tasks/*.md\"]\nrequired_keys = [\"title\", \"status\"]\n";
-    let run = |rules: &str| {
-        fs::write(common::config_path(dir.path()), format!("{graph}{rules}")).unwrap();
-        drft_bin()
-            .args([
-                "-C",
-                dir.path().to_str().unwrap(),
-                "--format",
-                "json",
-                "check",
-            ])
-            .output()
-            .unwrap()
-    };
-
-    let output = run("");
-    assert_eq!(output.status.code(), Some(0));
+/// Run `--format json <args>` over a tasks fixture and return its exit code
+/// and the `missing-key` findings as (subject, message) pairs.
+fn missing_keys(
+    dir: &std::path::Path,
+    rules: &str,
+    args: &[&str],
+) -> (Option<i32>, Vec<(String, String)>) {
+    fs::write(common::config_path(dir), format!("{TASKS_GRAPH}{rules}")).unwrap();
+    let output = drft_bin()
+        .args(["-C", dir.to_str().unwrap(), "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let missing: Vec<(String, String)> = json["diagnostics"]
+    let missing = json["diagnostics"]
         .as_array()
-        .unwrap()
-        .iter()
+        .into_iter()
+        .flatten()
         .filter(|finding| finding["name"] == "missing-key")
         .map(|finding| {
             (
@@ -402,27 +380,87 @@ fn missing_key_reports_files_in_scope_and_is_configurable() {
             )
         })
         .collect();
-    assert_eq!(
-        missing,
-        vec![
-            (
-                "tasks/bare.md".to_string(),
-                "lacks required keys `title`, `status`".to_string()
-            ),
-            (
-                "tasks/empty.md".to_string(),
-                "lacks required key `title` (empty)".to_string()
-            ),
-        ],
-        "{json}"
-    );
+    (output.status.code(), missing)
+}
 
-    let output = run("\n[rules]\nmissing-key = \"error\"\n");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        !String::from_utf8_lossy(&output.stderr).contains("unknown-rule"),
-        "the rule must be in BUILTIN_RULES or config silently configures nothing"
+/// `required_keys` reports each file in the graph's scope that lacks a declared
+/// key. A file with no block lacks every key; a null, empty or blank value
+/// counts as missing; a block nothing could read is left to
+/// `unreadable-frontmatter`; `missing-key` promotes to `error`.
+#[test]
+fn missing_key_reports_files_in_scope_and_is_configurable() {
+    let dir = TempDir::new().unwrap();
+    let tasks = dir.path().join("tasks");
+    fs::create_dir(&tasks).unwrap();
+    // Any value that is not empty counts, whatever its type.
+    fs::write(tasks.join("done.md"), "---\ntitle: 0\nstatus: false\n---\n").unwrap();
+    fs::write(tasks.join("bare.md"), "# No block\n").unwrap();
+    fs::write(tasks.join("fences.md"), "---\n---\n# Empty block\n").unwrap();
+    fs::write(tasks.join("other.md"), "---\nowner: x\n---\n").unwrap();
+    fs::write(tasks.join("broken.md"), "---\ntitle: `x`\n---\n").unwrap();
+    fs::write(tasks.join("latin.md"), b"---\ntitle: caf\xe9\n---\n").unwrap();
+    for (name, value) in [
+        ("blank", ""),
+        ("tilde", " ~"),
+        ("null", " null"),
+        ("quotes", " \"\""),
+        ("spaces", " \"  \""),
+        ("list", " []"),
+        ("map", " {}"),
+    ] {
+        fs::write(
+            tasks.join(format!("{name}.md")),
+            format!("---\ntitle:{value}\nstatus: open\n---\n"),
+        )
+        .unwrap();
+    }
+    // Outside the graph's scope, so never checked.
+    fs::write(dir.path().join("notes.md"), "# Notes\n").unwrap();
+
+    let (code, missing) = missing_keys(dir.path(), "", &["check"]);
+    assert_eq!(code, Some(0));
+    let every = "lacks `title`, `status`, required by @tasks";
+    let empty = "lacks `title` (empty), required by @tasks";
+    let expected: Vec<(String, String)> = [
+        ("tasks/bare.md", every),
+        ("tasks/blank.md", empty),
+        ("tasks/fences.md", every),
+        ("tasks/list.md", empty),
+        ("tasks/map.md", empty),
+        ("tasks/null.md", empty),
+        ("tasks/other.md", every),
+        ("tasks/quotes.md", empty),
+        ("tasks/spaces.md", empty),
+        ("tasks/tilde.md", empty),
+    ]
+    .into_iter()
+    .map(|(path, message)| (path.to_string(), message.to_string()))
+    .collect();
+    let mut sorted = missing;
+    sorted.sort();
+    assert_eq!(sorted, expected);
+
+    let (code, _) = missing_keys(
+        dir.path(),
+        "\n[rules]\nmissing-key = \"error\"\n",
+        &["check"],
     );
+    assert_eq!(code, Some(1));
+}
+
+/// A missing key says nothing about whether a dependency read is complete, so
+/// `impact` does not carry it.
+#[test]
+fn impact_does_not_report_missing_keys() {
+    let dir = TempDir::new().unwrap();
+    let tasks = dir.path().join("tasks");
+    fs::create_dir(&tasks).unwrap();
+    fs::write(tasks.join("a.md"), "# A\n").unwrap();
+    fs::write(tasks.join("b.md"), "# B\n").unwrap();
+
+    let (code, missing) = missing_keys(dir.path(), "", &["impact", "tasks/a.md"]);
+    assert_eq!(code, Some(0));
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 /// A file selected by text graphs cannot disappear at the UTF-8 decode seam.

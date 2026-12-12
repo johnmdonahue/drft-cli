@@ -137,7 +137,6 @@ fn build_from_files(
                     &texts,
                     graph_files,
                     graph.edge_keys.clone(),
-                    &graph.required_keys,
                     findings,
                 );
                 // Use walked regular files before decoding, and raw parser

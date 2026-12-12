@@ -12,7 +12,7 @@ use crate::config::{Config, RuleSeverity};
 use crate::diagnostic::Finding;
 use crate::lock::Lock;
 use crate::model::Graph;
-use crate::rules::{staleness, structural};
+use crate::rules::{required, staleness, structural};
 
 /// What a run compares the graph against.
 #[derive(Clone, Copy)]
@@ -39,7 +39,9 @@ pub fn run(
     config: &Config,
     build_findings: Vec<Finding>,
 ) -> Vec<Finding> {
+    let required = required::evaluate(graph, config, &build_findings);
     let mut findings = build_findings;
+    findings.extend(required);
     if let Baseline::Kept(lock) = baseline {
         findings.extend(history(graph, lock));
     }

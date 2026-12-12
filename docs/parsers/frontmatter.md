@@ -124,4 +124,4 @@ files = ["**/*.md"]
 edge_keys = ["sources"]
 ```
 
-`files` scopes which files the parser reads (default `["**/*.md"]`); `edge_keys` names the keys whose values yield edges (see [naming the keys that yield edges](#naming-the-keys-that-yield-edges)). See [configuration](../config.md) for the full graph schema.
+`files` scopes which files the parser reads (default `["**/*.md"]`); `edge_keys` names the keys whose values yield edges (see [naming the keys that yield edges](#naming-the-keys-that-yield-edges)); `required_keys` names the top-level keys every file in scope must carry, checked by the `missing-key` rule. See [configuration](../config.md) for the full graph schema.
