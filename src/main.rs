@@ -24,6 +24,7 @@ use drft::usage::lifecycle::Invocation;
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::fmt::Write as _;
+use std::io::{IsTerminal as _, Read as _};
 use std::path::Path;
 
 #[cfg(windows)]
@@ -86,6 +87,8 @@ struct RunContext<'a> {
     root: &'a Path,
     graph_root: &'a Path,
     config: &'a Config,
+    /// False for a run with `--config`, which never reads or writes a baseline.
+    keeps_baseline: bool,
     hints: &'a mut Hints,
     invocation: &'a mut Invocation,
 }
@@ -253,6 +256,65 @@ fn load_config(graph_root: &Path, hints: &mut Hints) -> Result<Config> {
     Ok(config)
 }
 
+/// Load the configuration a caller named with `--config`: a path resolved
+/// against the start directory, or `-` for stdin. The start directory is the
+/// graph root. Nothing is discovered: no configuration above the root and no
+/// project state under `.drft/` is read.
+///
+/// Refusals that depend on the parsed configuration run after its load-time
+/// hints are folded in, so an error envelope still carries them.
+fn load_explicit(root: &Path, spec: &Path, hints: &mut Hints) -> Result<Config> {
+    // Discovery never builds these roots: it fails on a file root while probing
+    // `<root>/.drft`, and climbs out of a `.drft` start to the enclosing project.
+    // An explicit run probes nothing, so it refuses both itself. Otherwise a
+    // file root would build an empty graph, and a root inside `.drft` would walk
+    // drft's own state as nodes.
+    if !root.is_dir() {
+        anyhow::bail!("not a directory: {}", root.display());
+    }
+    if root
+        .components()
+        .any(|component| component.as_os_str() == layout::STATE_DIR)
+    {
+        anyhow::bail!(
+            "{} is inside a {} directory, which holds drft's own state and is never a graph root",
+            root.display(),
+            layout::STATE_DIR
+        );
+    }
+    let (content, source) = if spec == Path::new("-") {
+        let mut stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            anyhow::bail!("--config - reads the configuration from stdin, but stdin is a terminal");
+        }
+        let mut content = String::new();
+        stdin
+            .read_to_string(&mut content)
+            .context("failed to read the configuration from stdin")?;
+        // An empty file is a valid configuration. Stdin with nothing but
+        // whitespace, or a byte-order mark before it, is far more often a pipe
+        // that delivered nothing, such as `echo "$UNSET"`, and running on
+        // defaults would answer as if it had worked.
+        if content.trim_start_matches('\u{feff}').trim().is_empty() {
+            anyhow::bail!("--config - read nothing but whitespace from stdin");
+        }
+        (content, "<stdin>".to_string())
+    } else {
+        let path = root.join(spec);
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        (content, spec.display().to_string())
+    };
+    let mut config = Config::from_explicit(&content, &source)?;
+    hints.extend(std::mem::take(&mut config.hints));
+    if config.requires_baseline() {
+        anyhow::bail!(
+            "{source} sets no-baseline = \"error\", which requires a baseline, and a run with --config keeps none; run without --config in a project with .drft/config.toml"
+        );
+    }
+    Ok(config)
+}
+
 fn main() {
     // Owned here rather than in `try_main` so the error envelope below can carry
     // whatever was raised before the failure — a run-level advisory is often what
@@ -350,31 +412,49 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
         None => std::env::current_dir()?,
     };
 
+    // A run with --config keeps no baseline, so the two commands that exist to
+    // write project state refuse before anything is read, stdin included.
+    if cli.config.is_some() {
+        match cli.command {
+            Commands::Init => {
+                anyhow::bail!("`drft init` writes .drft/config.toml, so it does not take --config")
+            }
+            Commands::Lock { .. } => anyhow::bail!(
+                "`drft lock` writes .drft/lock.toml, and a run with --config keeps no baseline; lock from a project with .drft/config.toml, without --config"
+            ),
+            _ => {}
+        }
+    }
+
     let covered = usage_command(&cli.command);
-    let loaded = if let Some(command) = covered {
-        let graph_root = find_graph_root(&root)?;
-        let config = load_config(&graph_root, hints)?;
-        invocation.activate(
-            config.usage_enabled,
-            config.usage_config_fingerprint.as_ref(),
-            &root,
-            &graph_root,
-            command,
-            match cli.format {
-                OutputFormat::Text => RequestedFormat::Text,
-                OutputFormat::Json => RequestedFormat::Json,
-            },
-        );
-        Some((graph_root, config))
-    } else {
-        None
+    let loaded = match (covered, &cli.config) {
+        (None, _) => None,
+        // Usage collection never activates: only a discovered project
+        // configuration can opt into it.
+        (Some(_), Some(spec)) => Some((root.clone(), load_explicit(&root, spec, hints)?, false)),
+        (Some(command), None) => {
+            let graph_root = find_graph_root(&root)?;
+            let config = load_config(&graph_root, hints)?;
+            invocation.activate(
+                config.usage_enabled,
+                config.usage_config_fingerprint.as_ref(),
+                &root,
+                &graph_root,
+                command,
+                match cli.format {
+                    OutputFormat::Text => RequestedFormat::Text,
+                    OutputFormat::Json => RequestedFormat::Json,
+                },
+            );
+            Some((graph_root, config, true))
+        }
     };
 
     let result = match &cli.command {
         Commands::Init => run_init(&root, invocation),
         Commands::Config { show_ignores } => {
             debug_assert!(*show_ignores);
-            run_config_show_ignores(&root, cli.format, invocation)
+            run_config_show_ignores(&root, cli.config.as_deref(), cli.format, invocation)
         }
         Commands::Lock { paths, all } => run_lock(
             &mut covered_context(&root, &loaded, hints, invocation),
@@ -508,17 +588,18 @@ fn usage_command(command: &Commands) -> Option<UsageCommand> {
 
 fn covered_context<'a>(
     root: &'a Path,
-    loaded: &'a Option<(std::path::PathBuf, Config)>,
+    loaded: &'a Option<(std::path::PathBuf, Config, bool)>,
     hints: &'a mut Hints,
     invocation: &'a mut Invocation,
 ) -> RunContext<'a> {
-    let (graph_root, config) = loaded
+    let (graph_root, config, keeps_baseline) = loaded
         .as_ref()
         .expect("covered commands load configuration before dispatch");
     RunContext {
         root,
         graph_root,
         config,
+        keeps_baseline: *keeps_baseline,
         hints,
         invocation,
     }
@@ -526,11 +607,23 @@ fn covered_context<'a>(
 
 fn run_config_show_ignores(
     root: &Path,
+    spec: Option<&Path>,
     format: OutputFormat,
     invocation: &mut Invocation,
 ) -> Result<i32> {
-    let graph_root = find_graph_root(root)?;
-    Config::load(&graph_root)?;
+    // The configuration is validated, not used: its hints have nowhere to go in
+    // a report about ignore sources.
+    let graph_root = match spec {
+        Some(spec) => {
+            load_explicit(root, spec, &mut Hints::default())?;
+            root.to_path_buf()
+        }
+        None => {
+            let graph_root = find_graph_root(root)?;
+            Config::load(&graph_root)?;
+            graph_root
+        }
+    };
     let report = sources::fs::ignore_sources(&graph_root)?;
 
     match format {
@@ -651,6 +744,7 @@ fn run_lock(
     let config = context.config;
     let hints = &mut *context.hints;
     let invocation = &mut *context.invocation;
+    debug_assert!(context.keeps_baseline, "lock refuses --config at dispatch");
     // Clap's required scope group and conflict reject ambiguous scopes before dispatch.
     // The baseline as it stands before the snapshot. Any entry that differs from
     // it under the writer lock was written by another run during this one (#182).
@@ -1733,7 +1827,11 @@ fn run_impact(
 
     let has_construction_findings =
         !rules::check::apply_policy(build_findings.clone(), config).is_empty();
-    let lock = lock::read(graph_root, hints)?;
+    let lock = if context.keeps_baseline {
+        lock::read(graph_root, hints)?
+    } else {
+        None
+    };
     let diagnostics = impact::diagnostics(
         &composed,
         &seeds,
@@ -1852,9 +1950,18 @@ fn run_check(
     let set = set?;
     let composed = compose::compose(&set);
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
-    let lock = lock::read(graph_root, hints)?;
+    let lock = if context.keeps_baseline {
+        lock::read(graph_root, hints)?
+    } else {
+        None
+    };
+    let baseline = if context.keeps_baseline {
+        rules::check::Baseline::Kept(lock.as_ref())
+    } else {
+        rules::check::Baseline::NotKept
+    };
 
-    let findings = rules::check::run(&composed, lock.as_ref(), config, build_findings);
+    let findings = rules::check::run(&composed, baseline, config, build_findings);
     invocation.observe_findings(FindingCoverage::FullPolicyFilteredEvaluation, &findings);
     invocation.observe_result_sizes(ResultSizes {
         nodes: Availability::Unavailable(UnavailableReason::NotObserved),

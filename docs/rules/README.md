@@ -69,6 +69,8 @@ It is a rule and not a hint because hints never change an exit code. At its defa
 no-baseline = "error"
 ```
 
+A run with `--config` keeps no baseline, so it evaluates neither `no-baseline` nor the staleness rules. Promoting a staleness rule to `error` in such a configuration raises the `inert-history-rule` hint rather than gating. Promoting `no-baseline` to `error` makes every command exit 2, because that configuration asks for a baseline the run cannot have. See [naming a configuration at call time](../config.md#naming-a-configuration-at-call-time).
+
 **`unlocked-node` covers the partial case**, where a lockfile exists but a given node has no entry in it. Which nodes can be locked is asked of the lockfile writer rather than derived independently, so the rule and the writer cannot disagree: a directory and an unreferenced escaping symlink carry no hash and no outbound edge, are absent from a correct lockfile by design, and are never reported. An unlocked node subsumes its outbound `new-edge` findings, the way a stale node subsumes its `stale-edge` findings — the node having no baseline is the single fact behind every one of them. The subsumption is applied after severity and ignore globs, so silencing `unlocked-node` restores the `new-edge` findings it was standing in for rather than dropping both.
 
 **In a repo that locks only what it reads**, every file never named to `drft lock` reports this, which in a source tree means most of it. That is accurate rather than noisy — those files genuinely have no baseline — but it is not always what a repo wants to see on every run. Narrow it the way any rule is narrowed, with a severity of `off` or an `ignore` glob:

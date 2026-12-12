@@ -4,6 +4,10 @@ All notable changes to drft are documented here.
 
 ## Unreleased
 
+### Added
+
+- **`--config <path>` and `--config -` name a configuration at call time** (#188). drft builds the graph from the start directory and the named configuration, read from a file or stdin, without discovering `.drft/config.toml`. Such a run reads no project state under `.drft/` and keeps no baseline: the staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option. A configuration that promotes `no-baseline` to `error` exits 2. A promoted staleness rule raises the new `inert-history-rule` hint, and an `[experimental.usage]` section raises `inert-usage-section`, because only a discovered project configuration can opt into usage collection. The missing-configuration error now names `--config`, and the invalid-graph-name error names the configuration's full path, as the other parse errors already did.
+
 ### Fixes
 
 - **Concurrent scoped `drft lock` runs naming different files no longer lose each other's entries** (#130). Two such runs could both report success while the later write discarded the earlier one's entry. On macOS and Linux, a lock now holds the `.drft` directory from reading the baseline to replacing it. A run that finds it held says so on stderr in text output, waits up to 30 seconds, and exits 2 without writing if it is still held. Files are still snapshotted before the wait, so an edit made while waiting stays stale. Where the directory cannot be locked, the run proceeds and raises the new `unserialized-lock` hint. Other platforms, including Windows, do not serialize lock runs.

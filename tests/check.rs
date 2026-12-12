@@ -192,7 +192,7 @@ fn no_config_exits_with_error() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("no .drft/config.toml found"),
+        stderr.contains("no .drft/config.toml found") && stderr.contains("--config"),
         "expected config error, got: {stderr}"
     );
     assert_eq!(output.status.code(), Some(2), "expected exit code 2");

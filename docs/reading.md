@@ -154,17 +154,19 @@ Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusi
 
 **Hints never change an exit code, and never replace a guard.** A hint annotates output and lets it stand — so anything that has to stop a caller is an error instead. `drft nodes docs/typo.md` fails rather than hinting, and `drft lock` with no arguments refuses rather than locking everything, because a collapsed `$(...)` that reads as success is the failure those guards exist for.
 
-| Hint                        | Says                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `zero-match-selector`       | A selector resolved to nothing — an empty answer, not a clean one                                      |
-| `large-projection`          | The rendered output is big enough to crowd a reader's context                                          |
-| `unknown-rule`              | A `.drft/config.toml` rule name is not built in, so it configures nothing                              |
-| `unparseable-lock`          | `.drft/lock.toml` could not be read, so staleness cannot be evaluated                                  |
-| `directory-lock`            | A formerly lockable path is now a directory; its old entry was dropped, but no descendants were locked |
-| `nothing-to-lock`           | A locked path carries no content to snapshot                                                           |
-| `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                             |
-| `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                 |
-| `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read              |
+| Hint                        | Says                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `zero-match-selector`       | A selector resolved to nothing — an empty answer, not a clean one                                       |
+| `large-projection`          | The rendered output is big enough to crowd a reader's context                                           |
+| `unknown-rule`              | A configuration rule name is not built in, so it configures nothing                                     |
+| `inert-history-rule`        | A configuration named with `--config` promotes a staleness rule that cannot fire without a baseline     |
+| `inert-usage-section`       | A configuration named with `--config` carries `[experimental.usage]`, which only a project can opt into |
+| `unparseable-lock`          | `.drft/lock.toml` could not be read, so staleness cannot be evaluated                                   |
+| `directory-lock`            | A formerly lockable path is now a directory; its old entry was dropped, but no descendants were locked  |
+| `nothing-to-lock`           | A locked path carries no content to snapshot                                                            |
+| `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                              |
+| `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                  |
+| `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read               |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.
 

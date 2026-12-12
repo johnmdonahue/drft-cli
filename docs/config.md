@@ -1,8 +1,9 @@
 ---
-purpose: configure the walk, graphs, and rules through .drft/config.toml
+purpose: configure the walk, graphs, and rules through .drft/config.toml or --config
 sources:
   - ../src/config.rs
   - ../src/cli.rs
+  - ../src/main.rs
   - ../src/layout.rs
   - ../src/lock.rs
   - ../src/sources/fs.rs
@@ -10,7 +11,31 @@ sources:
 
 # Configuration
 
-`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft walks up to the nearest project containing either the current config or a legacy config marker. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs.
+`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft walks up to the nearest project containing either the current config or a legacy config marker. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs. To build a graph without a `.drft` directory, name the configuration at call time with `--config`.
+
+## Naming a configuration at call time
+
+`--config <path>` reads the configuration from a file, and `--config -` reads it from stdin, instead of discovering `.drft/config.toml`. Use it when you need a graph but no project state: a task queue kept in frontmatter, a notes folder that is not a repository, or a script that brings its own specification.
+
+```sh
+drft --config - -C notes nodes --all --format json <<'EOF'
+[graphs.notes]
+parser = "frontmatter"
+files = ["**/*.md"]
+edge_keys = ["after"]
+EOF
+```
+
+A run with `--config` behaves as follows:
+
+- It uses the start directory, the working directory or `-C`, as the graph root, and resolves a relative `--config` path against it.
+- It discovers nothing: it reads no configuration above the root and no project state under `.drft/`. The repository ignore sources described under [ignore](#ignore) still apply.
+- It keeps no baseline. The staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option.
+- It refuses a root that is not a directory or that lies inside a `.drft` directory.
+
+The configuration goes through the same parser and validation as `.drft/config.toml`, with nothing merged from other sources. Two settings configure nothing without a baseline, and both raise a [hint](reading.md#hints): a staleness rule promoted to `error` raises `inert-history-rule`, and an `[experimental.usage]` section raises `inert-usage-section`. A configuration that promotes `no-baseline` to `error` asks for a baseline the run cannot have, so every command exits 2 rather than pass without one. `--config -` exits 2 when stdin is a terminal or delivers nothing but whitespace, with or without a leading byte-order mark; an empty file is still a valid configuration.
+
+drft reads exactly the file you name. A path inside a repository is content a checkout can change, so name a file you trust.
 
 ## Committing the config and lockfile
 
@@ -115,4 +140,4 @@ See [rules](rules/README.md) for the full set.
 enabled = true
 ```
 
-Opt in to bounded local command records on macOS and Linux. The default is `false`; missing or empty tables leave collection disabled. Unknown experimental keys and incorrect types are configuration errors, including when disabled. See [local usage records](usage.md) for coverage, cache paths, retention, and manual copying. A shared config opt-in applies to every user of that config; records stay in each user's local cache.
+Opt in to bounded local command records on macOS and Linux. The default is `false`; missing or empty tables leave collection disabled. Unknown experimental keys and incorrect types are configuration errors, including when disabled. See [local usage records](usage.md) for coverage, cache paths, retention, and manual copying. A shared config opt-in applies to every user of that config; records stay in each user's local cache. Only a discovered `.drft/config.toml` opts in; a configuration named with `--config` never does.

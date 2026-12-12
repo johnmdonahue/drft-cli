@@ -18,6 +18,17 @@ use crate::lock::Lock;
 use crate::model::{Graph, Node};
 use crate::rules::{edge_provenance, provenance, short_hash};
 
+/// Every rule [`evaluate`] can raise: the findings that need a baseline and so
+/// never fire in a run that keeps none.
+pub const RULES: &[&str] = &[
+    "stale-node",
+    "stale-edge",
+    "new-edge",
+    "removed-edge",
+    "removed-node",
+    "unlocked-node",
+];
+
 /// Evaluate staleness findings for `graph` against `lock`.
 pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -269,5 +280,38 @@ mod tests {
 
         let findings = evaluate(&current, &locked);
         assert!(names(&findings).contains(&("new-edge", "index.md")));
+    }
+
+    #[test]
+    fn rules_names_every_finding_evaluate_raises() {
+        // A run that keeps no baseline hints about each promoted rule in
+        // `RULES`, so a rule missing from it would gate silently on nothing.
+        let mut before = Graph::labeled("fs");
+        before.set_node("a.md", fs_node("b3:a"));
+        before.set_node("b.md", fs_node("b3:b"));
+        before.set_node("c.md", fs_node("b3:c"));
+        before.set_node("d.md", fs_node("b3:d"));
+        before.set_node("gone.md", fs_node("b3:gone"));
+        before.add_edge(Edge::new("a.md", "b.md"));
+        before.add_edge(Edge::new("c.md", "d.md"));
+        let locked = Lock::from_composed(&compose(&GraphSet::new(vec![before])));
+
+        let mut after = Graph::labeled("fs");
+        after.set_node("a.md", fs_node("b3:a"));
+        after.set_node("b.md", fs_node("b3:b2")); // stale-node b, stale-edge a
+        after.set_node("c.md", fs_node("b3:c"));
+        after.set_node("d.md", fs_node("b3:d"));
+        after.set_node("new.md", fs_node("b3:new")); // unlocked-node
+        after.add_edge(Edge::new("a.md", "b.md"));
+        after.add_edge(Edge::new("c.md", "b.md")); // new-edge; c → d is removed-edge
+        // gone.md is removed-node
+        let findings = evaluate(&compose(&GraphSet::new(vec![after])), &locked);
+
+        let mut raised: Vec<&str> = findings.iter().map(|f| f.name.as_str()).collect();
+        raised.sort_unstable();
+        raised.dedup();
+        let mut declared = RULES.to_vec();
+        declared.sort_unstable();
+        assert_eq!(raised, declared);
     }
 }

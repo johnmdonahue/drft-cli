@@ -9,7 +9,7 @@ sources:
 
 # Local usage records
 
-Experimental usage collection saves bounded command records locally for later analysis. Enable it in a project's `.drft/config.toml`:
+Experimental usage collection saves bounded command records locally for later analysis. Enable it in a project's `.drft/config.toml`; a configuration named with `--config` cannot opt in:
 
 ```toml
 [experimental.usage]
@@ -18,7 +18,7 @@ enabled = true
 
 Omitting the setting or using `false` disables collection. Unknown experimental settings and incorrect TOML types are configuration errors. A committed opt-in also applies to collaborators and CI; each user's records stay in their local cache. drft does not upload records.
 
-Collection covers `check`, `graph`, `nodes`, `edges`, `impact`, and `lock` after configuration loads successfully, including subsequent command failures. Help, version, argument errors, `guide`, `init`, config inspection, invalid `-C`, and missing or invalid configuration are outside this coverage.
+Collection covers `check`, `graph`, `nodes`, `edges`, `impact`, and `lock` after configuration loads successfully, including subsequent command failures. Help, version, argument errors, `guide`, `init`, config inspection, invalid `-C`, runs with `--config`, and missing or invalid configuration are outside this coverage.
 
 ## Find and copy records
 
