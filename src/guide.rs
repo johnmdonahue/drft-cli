@@ -151,12 +151,13 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             record.boundary = vec![
                 "Refuses current, legacy, and conflicting layouts; never overwrites project state.",
                 "Accepts the global format control but emits no success document.",
+                "Refuses the global config control: it writes the discovered project configuration.",
             ];
         }
         Commands::Config { .. } => {
             record.role = "inspect-configuration";
             record.reads = vec![
-                ".drft/config.toml",
+                "configuration",
                 "repository-.gitignore",
                 ".git/info/exclude",
                 "core.excludesFile",
@@ -170,7 +171,10 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 kind: "ignore-source-report",
                 fields: vec![],
             });
-            record.boundary = vec!["Does not build the graph or update .drft/lock.toml."];
+            record.boundary = vec![
+                "Does not build the graph or update .drft/lock.toml.",
+                "With the global config control, reports for the start directory and validates the named configuration instead of discovering one.",
+            ];
         }
         Commands::Lock { .. } => {
             record.role = "record-reviewed-state";
@@ -191,6 +195,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 "Lock every path whose current content or outbound promises were reviewed, including unchanged reviewed dependents.",
                 "Do not lock unrelated pre-existing staleness.",
                 "No .md fallback, directory expansion, subtree expansion, or glob expansion.",
+                "Refuses the global config control: a run with a named configuration keeps no baseline.",
             ];
         }
         Commands::Graph { .. } => {
@@ -222,6 +227,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 "Diagnostics include construction findings from all configured graphs, including disconnected files and metadata-only graphs. They identify read failures, not inferred dependencies on seeds.",
                 "Traversal diagnostics cover every edge inspected within the requested direction and depth, including cycles and edges between seeds.",
                 "Historical pairs in the optional lock qualify losses beside the current expansion frontier; they never extend traversal, ranking, or total. Missing and empty baselines are quiet.",
+                "With the global config control, no baseline is read, so no historical pairs or removed findings appear.",
                 "Configured severity and subject ignores apply. Only construction, unresolved-edge, unresolved-fragment, removed-edge, and applicable removed-node findings are included. A completed read exits 0 even with error diagnostics; check remains the rule gate.",
                 "Construction diagnostic scope is global: narrowing seeds, depth, or direction only shrinks traversal output. Increase --max-bytes or repair read failures when those diagnostics exceed the budget.",
             ];
@@ -241,6 +247,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             record.boundary = vec![
                 "Read every finding; warnings do not cause the violations exit status and must not be ignored or suppressed.",
                 "A missing, empty, or unusable baseline is a promotable finding/configuration state requiring review, not authority to lock.",
+                "With the global config control, no baseline is read: history rules and no-baseline are not evaluated, a history rule promoted to error raises a hint, and no-baseline promoted to error exits 2.",
             ];
         }
         Commands::Guide => {
@@ -252,7 +259,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             });
             record.boundary = vec![
                 "Requires no repository or config.",
-                "Does not walk the repository, load .drft/config.toml, read .drft/lock.toml, or build the graph.",
+                "Does not walk the repository, load .drft/config.toml or a named configuration, read .drft/lock.toml, or build the graph.",
             ];
         }
     }
@@ -267,8 +274,8 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
     ) {
         record
             .writes
-            .push("per-user-usage-cache (when experimental.usage.enabled)");
-        record.boundary.push("Experimental usage opt-in records bounded local evidence after valid config loading on macOS/Linux; cache failures silently skip evidence.");
+            .push("per-user-usage-cache (when experimental.usage.enabled in a discovered .drft/config.toml)");
+        record.boundary.push("Experimental usage opt-in in a discovered .drft/config.toml records bounded local evidence after valid config loading on macOS/Linux; a configuration named with the global config control never enables it; cache failures silently skip evidence.");
     }
     record
 }
@@ -714,7 +721,7 @@ mod tests {
         };
         assert_eq!(
             names(&guide["global_controls"]),
-            ["directory", "format", "color"]
+            ["directory", "config", "format", "color"]
         );
         for c in guide["commands"].as_array().unwrap() {
             assert_eq!(
@@ -797,7 +804,7 @@ mod tests {
         assert_eq!(
             command(&guide, "config")["reads"],
             json!([
-                ".drft/config.toml",
+                "configuration",
                 "repository-.gitignore",
                 ".git/info/exclude",
                 "core.excludesFile"

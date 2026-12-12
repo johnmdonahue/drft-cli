@@ -18,6 +18,17 @@ use crate::lock::Lock;
 use crate::model::{Graph, Node};
 use crate::rules::{edge_provenance, provenance, short_hash};
 
+/// Every rule [`evaluate`] can raise: the findings that need a baseline and so
+/// never fire in a run that keeps none.
+pub const RULES: &[&str] = &[
+    "stale-node",
+    "stale-edge",
+    "new-edge",
+    "removed-edge",
+    "removed-node",
+    "unlocked-node",
+];
+
 /// Evaluate staleness findings for `graph` against `lock`.
 pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
     let mut findings = Vec::new();

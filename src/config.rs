@@ -149,8 +149,6 @@ pub struct Config {
     /// (configured or not), unioned with each rule's own `ignore`. Unlike the
     /// top-level `ignore`, the paths stay in the graph; only findings are dropped.
     rule_ignore: Option<GlobSet>,
-    /// Graph root containing the `.drft/config.toml` this config was loaded from.
-    pub config_dir: Option<std::path::PathBuf>,
     /// Advisories raised while loading — a misspelled rule name, say. Carried on
     /// the config rather than printed at the point of discovery so the caller
     /// decides where they land: stderr in text, the result document in JSON.
@@ -212,7 +210,6 @@ impl Config {
             usage_enabled: false,
             usage_config_fingerprint: None,
             rule_ignore: None,
-            config_dir: None,
             hints: Vec::new(),
         }
     }
@@ -227,25 +224,95 @@ impl Config {
             .collect()
     }
 
+    /// Load the discovered project configuration, `.drft/config.toml` under
+    /// `root`. Only this source can opt into usage collection.
     pub fn load(root: &Path) -> Result<Self> {
         crate::layout::reject_legacy(root)?;
         let config_path = crate::layout::config_path(root);
         if !crate::layout::current_config_exists(root)? {
-            anyhow::bail!("no .drft/config.toml found (run `drft init` to create one)");
+            anyhow::bail!(
+                "no .drft/config.toml found (run `drft init` to create one, or name a configuration with --config)"
+            );
         }
 
         let content = std::fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read {}", config_path.display()))?;
-        let raw: RawConfig = toml::from_str(&content)
-            .with_context(|| format!("failed to parse {}", config_path.display()))?;
-        let usage_enabled = raw
+        let parsed = Self::parse(&content, &config_path.display().to_string())?;
+        let mut config = parsed.config;
+        if parsed.usage_enabled {
+            config.usage_enabled = true;
+            config.usage_config_fingerprint = Some(
+                crate::usage::event::ConfigFingerprint::from_parsed_bytes(content.as_bytes()),
+            );
+        }
+        Ok(config)
+    }
+
+    /// Parse a configuration the caller named with `--config`. `source` names it
+    /// in errors: the path as given, or `<stdin>`.
+    ///
+    /// Such a run keeps no baseline, so two parts of the language configure
+    /// nothing here. An `[experimental.usage]` section cannot opt in, and a
+    /// history rule promoted to `error` can never fire. Both raise a hint rather
+    /// than an error: the same file is valid as a project configuration, and a
+    /// spec shared between the two modes should not have to be edited to load.
+    pub fn from_explicit(content: &str, source: &str) -> Result<Self> {
+        let parsed = Self::parse(content, source)?;
+        let mut config = parsed.config;
+        if parsed.usage_section {
+            config.hints.push(
+                Hint::new(
+                    "inert-usage-section",
+                    "a configuration named with --config cannot opt into usage collection, so this section has no effect",
+                )
+                .at("experimental.usage")
+                .with_next(
+                    "remove it, or enable usage in a project's discovered .drft/config.toml",
+                ),
+            );
+        }
+        for rule in crate::rules::staleness::RULES {
+            if config.rule_severity(rule) == RuleSeverity::Error {
+                config.hints.push(
+                    Hint::new(
+                        "inert-history-rule",
+                        "a run with --config keeps no baseline, so this rule never fires and cannot fail the run",
+                    )
+                    .at(format!("rules.{rule}"))
+                    .with_next(
+                        "gate on it from a project's discovered .drft/config.toml, without --config",
+                    ),
+                );
+            }
+        }
+        Ok(config)
+    }
+
+    /// Whether this configuration asks to fail when no baseline exists, which a
+    /// run with `--config` can never satisfy.
+    pub fn requires_baseline(&self) -> bool {
+        self.rule_severity("no-baseline") == RuleSeverity::Error
+    }
+
+    fn rule_severity(&self, rule: &str) -> RuleSeverity {
+        self.rules
+            .get(rule)
+            .map_or(RuleSeverity::Warn, |rule| rule.severity)
+    }
+
+    /// The one parser behind every configuration source. `source` names the
+    /// input in errors.
+    fn parse(content: &str, source: &str) -> Result<Parsed> {
+        let raw: RawConfig =
+            toml::from_str(content).with_context(|| format!("failed to parse {source}"))?;
+        let usage = raw
             .experimental
             .as_ref()
-            .and_then(|experimental| experimental.usage.as_ref())
-            .is_some_and(|usage| usage.enabled);
+            .and_then(|experimental| experimental.usage.as_ref());
+        let usage_section = usage.is_some();
+        let usage_enabled = usage.is_some_and(|usage| usage.enabled);
 
         let mut config = Self::defaults();
-        config.config_dir = Some(root.to_path_buf());
 
         if let Some(ignore) = raw.ignore {
             config.ignore = ignore;
@@ -255,7 +322,7 @@ impl Config {
         if let Some(raw_graphs) = raw.graphs {
             for (name, raw) in raw_graphs {
                 crate::model::validate_label(&name)
-                    .map_err(|e| anyhow::anyhow!("invalid graph name in .drft/config.toml: {e}"))?;
+                    .map_err(|e| anyhow::anyhow!("invalid graph name in {source}: {e}"))?;
                 if RESERVED_GRAPH_NAMES.contains(&name.as_str()) {
                     anyhow::bail!("graph name \"{name}\" is reserved (the implicit base graph)");
                 }
@@ -305,8 +372,7 @@ impl Config {
                         // serde-level errors get from the `failed to parse` context.
                         if let Some(key) = unknown.keys().next() {
                             anyhow::bail!(
-                                "failed to parse {}: unknown field `{key}` in rules.{name}, expected {RULE_TABLE_FIELDS}",
-                                config_path.display()
+                                "failed to parse {source}: unknown field `{key}` in rules.{name}, expected {RULE_TABLE_FIELDS}"
                             );
                         }
                         RuleConfig::new(severity, ignore)
@@ -330,14 +396,11 @@ impl Config {
             }
         }
 
-        if usage_enabled {
-            config.usage_enabled = true;
-            config.usage_config_fingerprint = Some(
-                crate::usage::event::ConfigFingerprint::from_parsed_bytes(content.as_bytes()),
-            );
-        }
-
-        Ok(config)
+        Ok(Parsed {
+            config,
+            usage_section,
+            usage_enabled,
+        })
     }
 
     /// Glob patterns the `fs` walk removes from the graph.
@@ -355,6 +418,14 @@ impl Config {
                 .get(rule)
                 .is_some_and(|r| r.is_path_ignored(path))
     }
+}
+
+/// A parsed configuration, before its source decides what the usage section
+/// means.
+struct Parsed {
+    config: Config,
+    usage_section: bool,
+    usage_enabled: bool,
 }
 
 #[cfg(test)]

@@ -4,14 +4,26 @@
 //!
 //! Built-in rules are always on at their default `warn` severity; config can
 //! promote a rule to `error`, silence it with `off`, or `ignore` subjects by
-//! glob. Staleness rules run only against a usable baseline; when there is none,
-//! `no-baseline` says so once instead.
+//! glob. Staleness rules run only against a usable baseline; when a project has
+//! none, `no-baseline` says so once instead. A run that keeps no baseline at all
+//! evaluates neither.
 
 use crate::config::{Config, RuleSeverity};
 use crate::diagnostic::Finding;
 use crate::lock::Lock;
 use crate::model::Graph;
 use crate::rules::{staleness, structural};
+
+/// What a run compares the graph against.
+#[derive(Clone, Copy)]
+pub enum Baseline<'a> {
+    /// A project run: the lockfile it read, or `None` when there was no usable
+    /// one.
+    Kept(Option<&'a Lock>),
+    /// A run with `--config`, which keeps no baseline. History rules and
+    /// `no-baseline` do not apply, so neither is evaluated.
+    NotKept,
+}
 
 /// Evaluate all v0.8 rules and apply config. Staleness rules run only against a
 /// usable baseline; structural rules always run.
@@ -23,11 +35,23 @@ use crate::rules::{staleness, structural};
 /// them like any other rule.
 pub fn run(
     graph: &Graph,
-    lock: Option<&Lock>,
+    baseline: Baseline<'_>,
     config: &Config,
     build_findings: Vec<Finding>,
 ) -> Vec<Finding> {
     let mut findings = build_findings;
+    if let Baseline::Kept(lock) = baseline {
+        findings.extend(history(graph, lock));
+    }
+    findings.extend(structural::evaluate(graph, &config.anchor_namespaces()));
+
+    apply_policy(findings, config)
+}
+
+/// The findings that need a project's baseline: `no-baseline` when there is no
+/// usable one, and the staleness rules when there is a lockfile.
+fn history(graph: &Graph, lock: Option<&Lock>) -> Vec<Finding> {
+    let mut findings = Vec::new();
 
     // A baseline that does not exist and a baseline with no entries are the same
     // fact: nothing to compare against. Both used to leave `check` silent, so a
@@ -69,9 +93,7 @@ pub fn run(
     if let Some(lock) = lock {
         findings.extend(staleness::evaluate(graph, lock));
     }
-    findings.extend(structural::evaluate(graph, &config.anchor_namespaces()));
-
-    apply_policy(findings, config)
+    findings
 }
 
 /// Apply shared severity, subject ignores, subsumption, and deterministic ordering.
@@ -177,7 +199,12 @@ mod tests {
     #[test]
     fn applies_default_warn_severity() {
         let graph = composed_unresolved();
-        let findings = run(&graph, None, &Config::defaults(), Vec::new());
+        let findings = run(
+            &graph,
+            Baseline::Kept(None),
+            &Config::defaults(),
+            Vec::new(),
+        );
         let unresolved = findings
             .iter()
             .find(|f| f.name == "unresolved-edge")
@@ -194,7 +221,12 @@ mod tests {
         )
         .unwrap();
         let config = Config::load(dir.path()).unwrap();
-        let findings = run(&composed_unresolved(), None, &config, Vec::new());
+        let findings = run(
+            &composed_unresolved(),
+            Baseline::Kept(None),
+            &config,
+            Vec::new(),
+        );
         let unresolved = findings
             .iter()
             .find(|f| f.name == "unresolved-edge")
@@ -211,7 +243,12 @@ mod tests {
         )
         .unwrap();
         let config = Config::load(dir.path()).unwrap();
-        let findings = run(&composed_unresolved(), None, &config, Vec::new());
+        let findings = run(
+            &composed_unresolved(),
+            Baseline::Kept(None),
+            &config,
+            Vec::new(),
+        );
         assert!(!findings.iter().any(|f| f.name == "unresolved-edge"));
     }
 
@@ -240,7 +277,7 @@ mod tests {
         .unwrap();
         let config = Config::load(dir.path()).unwrap();
 
-        let findings = run(&composed, Some(&lock), &config, Vec::new());
+        let findings = run(&composed, Baseline::Kept(Some(&lock)), &config, Vec::new());
         // The group file's own staleness is suppressed (subject is in the group).
         assert!(
             !findings
@@ -267,7 +304,12 @@ mod tests {
         )
         .unwrap();
         let config = Config::load(dir.path()).unwrap();
-        let findings = run(&composed_unresolved(), None, &config, Vec::new());
+        let findings = run(
+            &composed_unresolved(),
+            Baseline::Kept(None),
+            &config,
+            Vec::new(),
+        );
         assert!(!findings.iter().any(|f| f.name == "unresolved-edge"));
     }
 }

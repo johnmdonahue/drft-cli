@@ -262,7 +262,8 @@ fn construction_is_global_at_every_direction_and_depth_and_uses_check_policy() {
             build.clone(),
         );
         assert_eq!(actual.first().map(|f| f.severity), expected);
-        let check = drft::rules::check::run(&g, None, &config, build);
+        let check =
+            drft::rules::check::run(&g, drft::rules::check::Baseline::Kept(None), &config, build);
         assert_eq!(
             check
                 .iter()

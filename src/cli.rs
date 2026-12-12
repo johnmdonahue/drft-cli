@@ -15,6 +15,12 @@ pub struct Cli {
     #[arg(short = 'C', global = true)]
     pub directory: Option<PathBuf>,
 
+    /// Read the configuration from <PATH>, or `-` for stdin, instead of
+    /// discovering .drft/config.toml. The start directory becomes the graph root,
+    /// and no baseline is read or written.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
     /// Output format
     #[arg(long, global = true, default_value = "text")]
     pub format: OutputFormat,

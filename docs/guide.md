@@ -9,7 +9,7 @@ sources:
 
 # Installed-binary guidance
 
-Run `drft guide` to learn the edit workflow and command contracts of the binary you are using. The guide reads compiled metadata only: it works without a repository, ignores `-C`, and does not read configuration or lockfiles.
+Run `drft guide` to learn the edit workflow and command contracts of the binary you are using. The guide reads compiled metadata only: it works without a repository, ignores `-C` and `--config`, and does not read configuration or lockfiles.
 
 The workflow starts with `impact` before editing and `check` afterward. Read every finding, review the affected content and outbound promises, then lock the reviewed paths. An unchanged dependent can belong in that scope because its promise was reviewed. A warning-only check can exit 0; the exit code does not replace reading its findings.
 
