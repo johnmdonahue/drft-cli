@@ -224,8 +224,9 @@ impl Config {
             .collect()
     }
 
-    /// Load the discovered project configuration, `.drft/config.toml` under
-    /// `root`. Only this source can opt into usage collection.
+    /// Load the project configuration, `.drft/config.toml` directly under
+    /// `root`. Nothing above `root` is read. Only this source can opt into
+    /// usage collection.
     pub fn load(root: &Path) -> Result<Self> {
         crate::layout::reject_legacy(root)?;
         // The first read of project state for every command that reads any, so
@@ -234,7 +235,8 @@ impl Config {
         let config_path = crate::layout::config_path(root);
         if !crate::layout::current_config_exists(root)? {
             anyhow::bail!(
-                "no .drft/config.toml found (run `drft init` to create one, or name a configuration with --config)"
+                "no .drft/config.toml in {}; drft reads it only from the directory it runs in (pass -C <project root>, run `drft init` here, or name a configuration with --config)",
+                root.display()
             );
         }
 
@@ -451,7 +453,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("no .drft/config.toml found")
+                .contains("no .drft/config.toml in")
         );
     }
 

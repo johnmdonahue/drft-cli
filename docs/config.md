@@ -11,7 +11,7 @@ sources:
 
 # Configuration
 
-`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft walks up to the nearest project containing either the current config or a legacy config marker. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs. To build a graph without a `.drft` directory, name the configuration at call time with `--config`.
+`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft reads it only in the start directory, the working directory or `-C`, and searches no directory above it. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs. To build a graph without a `.drft` directory, name the configuration at call time with `--config`.
 
 ## Naming a configuration at call time
 

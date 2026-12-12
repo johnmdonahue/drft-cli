@@ -22,10 +22,6 @@ pub fn state_dir(root: &Path) -> PathBuf {
     root.join(STATE_DIR)
 }
 
-pub fn has_config_marker(root: &Path) -> Result<bool> {
-    Ok(current_config_exists(root)? || occupied(&root.join(LEGACY_CONFIG_FILE))?)
-}
-
 pub fn current_config_exists(root: &Path) -> Result<bool> {
     validate_state_dir(root)?;
     occupied(&config_path(root))

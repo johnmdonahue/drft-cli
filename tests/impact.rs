@@ -248,11 +248,10 @@ fn impact_selects_an_exact_extensionless_node() {
     assert_eq!(value["seeds"], serde_json::json!(["guide"]));
 }
 
-/// Regression (#66): a path argument resolves relative to the current directory,
-/// not as a literal graph key — so running from a subdirectory with a
-/// project-relative path finds the node, matching `git log <path>` behavior.
+/// A path argument resolves relative to the start directory, which is the
+/// graph root: `.` and `..` segments normalize lexically before lookup.
 #[test]
-fn impact_resolves_path_relative_to_cwd() {
+fn impact_resolves_path_relative_to_the_start_directory() {
     let dir = TempDir::new().unwrap();
     fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
     fs::write(
@@ -264,16 +263,16 @@ fn impact_resolves_path_relative_to_cwd() {
     fs::create_dir_all(&sub).unwrap();
     fs::write(sub.join("domain-model.md"), "# Domain model").unwrap();
 
-    // Run from inside the project subdir with a project-relative path (no -C).
+    // Run from the project directory without -C.
     let output = drft_bin()
-        .current_dir(&sub)
-        .args(["impact", "domain-model.md"])
+        .current_dir(dir.path())
+        .args(["impact", "./projects/web/../api/domain-model.md"])
         .output()
         .unwrap();
 
     assert!(
         output.status.success(),
-        "expected cwd-relative path to resolve, stderr: {}",
+        "expected the start-relative path to resolve, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);

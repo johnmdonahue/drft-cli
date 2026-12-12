@@ -6,7 +6,7 @@ When one file derives from another — a doc from code, a summary from its sourc
 
 Whether a flagged derivation still holds is a reading, not something a linter can settle, so drft surfaces it for review rather than asserting it's broken. `drft impact <file>` lists what to review before an edit. `drft nodes <path>` reads a file's declared metadata so an agent can orient without opening it. `drft check` reports drift; `drft lock` records that a change was reviewed.
 
-Each `.drft/config.toml` defines one graph root; run drft from anywhere inside the tree and it walks up to the nearest config. To read a graph without project state, pass the configuration at call time with `--config <path>`, or `--config -` for stdin; the start directory becomes the graph root and no baseline is kept.
+Each `.drft/config.toml` defines one graph root, and drft reads it only in the directory it runs in: run drft from the project root, or pass `-C <root>`. To read a graph without project state, pass the configuration at call time with `--config <path>`, or `--config -` for stdin; the start directory becomes the graph root and no baseline is kept.
 
 ## Install
 

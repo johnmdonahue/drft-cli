@@ -84,7 +84,6 @@ struct ProjectionOptions<'a> {
 }
 
 struct RunContext<'a> {
-    root: &'a Path,
     graph_root: &'a Path,
     config: &'a Config,
     /// False for a run with `--config`, which never reads or writes a baseline.
@@ -264,24 +263,6 @@ fn load_config(graph_root: &Path, hints: &mut Hints) -> Result<Config> {
 /// Refusals that depend on the parsed configuration run after its load-time
 /// hints are folded in, so an error envelope still carries them.
 fn load_explicit(root: &Path, spec: &Path, hints: &mut Hints) -> Result<Config> {
-    // Discovery never builds these roots: it fails on a file root while probing
-    // `<root>/.drft`, and climbs out of a `.drft` start to the enclosing project.
-    // An explicit run probes nothing, so it refuses both itself. Otherwise a
-    // file root would build an empty graph, and a root inside `.drft` would walk
-    // drft's own state as nodes.
-    if !root.is_dir() {
-        anyhow::bail!("not a directory: {}", root.display());
-    }
-    if root
-        .components()
-        .any(|component| component.as_os_str() == layout::STATE_DIR)
-    {
-        anyhow::bail!(
-            "{} is inside a {} directory, which holds drft's own state and is never a graph root",
-            root.display(),
-            layout::STATE_DIR
-        );
-    }
     let (content, source) = if spec == Path::new("-") {
         let mut stdin = std::io::stdin();
         if stdin.is_terminal() {
@@ -426,27 +407,30 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
         }
     }
 
+    // The start directory is the project: drft reads no configuration above it.
+    // `guide` returned before this point, so every command here works on a root.
+    validate_root(&root)?;
+
     let covered = usage_command(&cli.command);
     let loaded = match (covered, &cli.config) {
         (None, _) => None,
-        // Usage collection never activates: only a discovered project
-        // configuration can opt into it.
-        (Some(_), Some(spec)) => Some((root.clone(), load_explicit(&root, spec, hints)?, false)),
+        // Usage collection never activates: only a project's own configuration
+        // can opt into it.
+        (Some(_), Some(spec)) => Some((load_explicit(&root, spec, hints)?, false)),
         (Some(command), None) => {
-            let graph_root = find_graph_root(&root)?;
-            let config = load_config(&graph_root, hints)?;
+            let config = load_config(&root, hints)?;
             invocation.activate(
                 config.usage_enabled,
                 config.usage_config_fingerprint.as_ref(),
                 &root,
-                &graph_root,
+                &root,
                 command,
                 match cli.format {
                     OutputFormat::Text => RequestedFormat::Text,
                     OutputFormat::Json => RequestedFormat::Json,
                 },
             );
-            Some((graph_root, config, true))
+            Some((config, true))
         }
     };
 
@@ -588,16 +572,15 @@ fn usage_command(command: &Commands) -> Option<UsageCommand> {
 
 fn covered_context<'a>(
     root: &'a Path,
-    loaded: &'a Option<(std::path::PathBuf, Config, bool)>,
+    loaded: &'a Option<(Config, bool)>,
     hints: &'a mut Hints,
     invocation: &'a mut Invocation,
 ) -> RunContext<'a> {
-    let (graph_root, config, keeps_baseline) = loaded
+    let (config, keeps_baseline) = loaded
         .as_ref()
         .expect("covered commands load configuration before dispatch");
     RunContext {
-        root,
-        graph_root,
+        graph_root: root,
         config,
         keeps_baseline: *keeps_baseline,
         hints,
@@ -613,18 +596,15 @@ fn run_config_show_ignores(
 ) -> Result<i32> {
     // The configuration is validated, not used: its hints have nowhere to go in
     // a report about ignore sources.
-    let graph_root = match spec {
+    match spec {
         Some(spec) => {
             load_explicit(root, spec, &mut Hints::default())?;
-            root.to_path_buf()
         }
         None => {
-            let graph_root = find_graph_root(root)?;
-            Config::load(&graph_root)?;
-            graph_root
+            Config::load(root)?;
         }
-    };
-    let report = sources::fs::ignore_sources(&graph_root)?;
+    }
+    let report = sources::fs::ignore_sources(root)?;
 
     match format {
         OutputFormat::Text => {
@@ -739,7 +719,6 @@ fn run_lock(
     paths: &[String],
     all: bool,
 ) -> Result<i32> {
-    let root = context.root;
     let graph_root = context.graph_root;
     let config = context.config;
     let hints = &mut *context.hints;
@@ -887,7 +866,7 @@ fn run_lock(
     // lockfile — so a deleted node can be named to clear its `removed-node` finding.
     let nodes = paths
         .iter()
-        .map(|p| resolve_lock_node(&composed, &existing, root, graph_root, p, hints))
+        .map(|p| resolve_lock_node(&composed, &existing, graph_root, p, hints))
         .collect::<Result<Vec<_>>>()?;
 
     // A directory is a graph node, but not a lockable one: it has no content hash
@@ -1158,13 +1137,8 @@ fn not_found_error<'a>(
 }
 
 /// Resolve a user-supplied path to a node key in the composed graph.
-fn resolve_node(
-    composed: &drft::model::Graph,
-    root: &Path,
-    graph_root: &Path,
-    path: &str,
-) -> Result<String> {
-    let exact = graph_key(root, graph_root, path);
+fn resolve_node(composed: &drft::model::Graph, graph_root: &Path, path: &str) -> Result<String> {
+    let exact = graph_key(graph_root, path);
     if let Some(key) = &exact
         && composed.nodes.contains_key(key)
     {
@@ -1187,12 +1161,11 @@ fn resolve_node(
 fn resolve_lock_node(
     composed: &drft::model::Graph,
     existing: &lock::Lock,
-    root: &Path,
     graph_root: &Path,
     path: &str,
     _hints: &mut Hints,
 ) -> Result<String> {
-    let exact = graph_key(root, graph_root, path);
+    let exact = graph_key(graph_root, path);
     if let Some(key) = &exact
         && (composed.nodes.contains_key(key) || existing.nodes.contains_key(key))
     {
@@ -1205,11 +1178,12 @@ fn resolve_lock_node(
     ))
 }
 
-/// Resolve `arg` (relative to the current directory `root`, or absolute) to a
-/// graph-root-relative node key. Normalization is lexical — `.`/`..` are
-/// resolved without touching the filesystem, so symlink node identities are
-/// preserved. Returns `None` when the path resolves outside `graph_root`.
-fn graph_key(root: &Path, graph_root: &Path, arg: &str) -> Option<String> {
+/// Resolve `arg` (relative to the start directory, which is the graph root, or
+/// absolute) to a graph-root-relative node key. Normalization is lexical —
+/// `.`/`..` are resolved without touching the filesystem, so symlink node
+/// identities are preserved. Returns `None` when the path resolves outside
+/// `graph_root`.
+fn graph_key(graph_root: &Path, arg: &str) -> Option<String> {
     // `canonicalize` yields verbatim paths on Windows. Once joined to that kind
     // of root, `/` is no longer recognized as a separator, so normalize the
     // user-facing spelling before joining and resolving `.`/`..` components.
@@ -1220,20 +1194,13 @@ fn graph_key(root: &Path, graph_root: &Path, arg: &str) -> Option<String> {
     };
 
     // Keep a relative operand relative while resolving it. On Windows,
-    // `canonicalize` gives `root` and `graph_root` verbatim prefixes. Joining
-    // first and round-tripping that path through a string makes the prefix and
+    // `canonicalize` gives `graph_root` a verbatim prefix. Joining first and
+    // round-tripping that path through a string makes the prefix and
     // separators part of lexical normalization, which can prevent
-    // `strip_prefix` from recognizing the graph root. Stripping the two
-    // canonical paths first leaves only ordinary relative components.
+    // `strip_prefix` from recognizing the graph root. Resolving the operand's
+    // own components leaves only ordinary relative ones.
     if !candidate.is_absolute() {
         let mut parts = Vec::new();
-        for component in root.strip_prefix(graph_root).ok()?.components() {
-            match component {
-                std::path::Component::CurDir => {}
-                std::path::Component::Normal(part) => parts.push(part.to_os_string()),
-                _ => return None,
-            }
-        }
         for component in candidate.components() {
             match component {
                 std::path::Component::CurDir => {}
@@ -1368,7 +1335,6 @@ fn run_graph(
     format: OutputFormat,
     max_bytes: Option<usize>,
 ) -> Result<i32> {
-    let root = context.root;
     let graph_root = context.graph_root;
     let config = context.config;
     let hints = &mut *context.hints;
@@ -1445,7 +1411,7 @@ fn run_graph(
             // edge. `# nodes` / `# edges` headers keep the two sections legible
             // for a model reading the graph without parsing JSON. Reuses the same
             // per-node/per-edge rendering as `drft nodes` and `drft edges`.
-            let keys = resolve_selectors(&composed, root, graph_root, &[], hints)?;
+            let keys = resolve_selectors(&composed, graph_root, &[], hints)?;
             let node_text = nodes::format_text(&nodes::project(&composed, &keys, &[], &[]));
             let edge_text = edges::format_text(&edges::project(&composed, None, &[], &[]));
             let text = projection::join_sections(&[("nodes", &node_text), ("edges", &edge_text)]);
@@ -1477,7 +1443,6 @@ fn run_nodes(
     fields: &[String],
     max_bytes: Option<usize>,
 ) -> Result<i32> {
-    let root = context.root;
     let graph_root = context.graph_root;
     let config = context.config;
     let hints = &mut *context.hints;
@@ -1493,7 +1458,7 @@ fn run_nodes(
     // answer. Normalize to the `@<graph>` keys the projection matches on.
     let requested_ns = resolve_namespaces(config, namespaces)?;
 
-    let keys = resolve_selectors(&composed, root, graph_root, selectors, hints)?;
+    let keys = resolve_selectors(&composed, graph_root, selectors, hints)?;
     let projected = nodes::project(&composed, &keys, &requested_ns, fields);
     invocation.observe_result_sizes(ResultSizes {
         nodes: Availability::Available(projected.len()),
@@ -1553,7 +1518,6 @@ fn run_edges(
     fields: &[String],
     max_bytes: Option<usize>,
 ) -> Result<i32> {
-    let root = context.root;
     let graph_root = context.graph_root;
     let config = context.config;
     let hints = &mut *context.hints;
@@ -1572,9 +1536,7 @@ fn run_edges(
     let sources = if selectors.is_empty() {
         None
     } else {
-        Some(resolve_selectors(
-            &composed, root, graph_root, selectors, hints,
-        )?)
+        Some(resolve_selectors(&composed, graph_root, selectors, hints)?)
     };
     let projected = edges::project(&composed, sources.as_deref(), &requested_ns, fields);
     invocation.observe_result_sizes(ResultSizes {
@@ -1657,7 +1619,6 @@ fn resolve_namespaces(config: &Config, namespaces: &[String]) -> Result<Vec<Stri
 /// directory (its recursive subtree), or an exact cwd-aware path.
 fn resolve_selectors(
     composed: &drft::model::Graph,
-    root: &Path,
     graph_root: &Path,
     selectors: &[String],
     hints: &mut Hints,
@@ -1674,9 +1635,7 @@ fn resolve_selectors(
         if !seen.insert(selector) {
             continue;
         }
-        keys.extend(resolve_selector(
-            composed, root, graph_root, selector, hints,
-        )?);
+        keys.extend(resolve_selector(composed, graph_root, selector, hints)?);
     }
     Ok(keys.into_iter().collect())
 }
@@ -1692,7 +1651,6 @@ fn resolve_selectors(
 /// errors with a suggestion, rather than reading as empty.
 fn resolve_selector(
     composed: &drft::model::Graph,
-    root: &Path,
     graph_root: &Path,
     selector: &str,
     hints: &mut Hints,
@@ -1716,7 +1674,7 @@ fn resolve_selector(
     }
 
     let mut matched: Vec<String> = Vec::new();
-    let prefix = graph_key(root, graph_root, selector);
+    let prefix = graph_key(graph_root, selector);
 
     // Does the exact key name a directory node? A trailing slash also declares a
     // directory outright. Either way, a directory is represented by the subtree
@@ -1801,7 +1759,6 @@ fn run_impact(
     direction: Direction,
     max_bytes: Option<usize>,
 ) -> Result<i32> {
-    let root = context.root;
     let graph_root = context.graph_root;
     let config = context.config;
     let hints = &mut *context.hints;
@@ -1815,7 +1772,7 @@ fn run_impact(
 
     let seeds: Vec<String> = paths
         .iter()
-        .map(|p| resolve_node(&composed, root, graph_root, p))
+        .map(|p| resolve_node(&composed, graph_root, p))
         .collect::<Result<_>>()?;
 
     let dir = match direction {
@@ -2011,18 +1968,22 @@ fn run_check(
     Ok(policy::check_status(&findings).code())
 }
 
-/// Walk up from `start` to find the nearest ancestor directory with a current or
-/// legacy config marker. A nearer legacy config stops with migration guidance
-/// instead of falling through to a current config farther up.
-/// If none found, returns `start`.
-fn find_graph_root(start: &Path) -> Result<std::path::PathBuf> {
-    let mut current = start.to_path_buf();
-    loop {
-        if layout::has_config_marker(&current)? {
-            return Ok(current);
-        }
-        if !current.pop() {
-            return Ok(start.to_path_buf());
-        }
+/// Refuse a start directory that cannot be a graph root: one that is not a
+/// directory, which would build an empty graph, or one inside a `.drft`
+/// directory, which would walk drft's own state as nodes.
+fn validate_root(root: &Path) -> Result<()> {
+    if !root.is_dir() {
+        anyhow::bail!("not a directory: {}", root.display());
     }
+    if root
+        .components()
+        .any(|component| component.as_os_str() == layout::STATE_DIR)
+    {
+        anyhow::bail!(
+            "{} is inside a {} directory, which holds drft's own state and is never a graph root",
+            root.display(),
+            layout::STATE_DIR
+        );
+    }
+    Ok(())
 }
