@@ -33,7 +33,7 @@ A run with `--config` behaves as follows:
 - It keeps no baseline. The staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option.
 - It refuses a root that is not a directory or that lies inside a `.drft` directory.
 
-The configuration goes through the same parser and validation as `.drft/config.toml`, with nothing merged from other sources. Two settings configure nothing without a baseline, and both raise a [hint](reading.md#hints): a staleness rule promoted to `error` raises `inert-history-rule`, and an `[experimental.usage]` section raises `inert-usage-section`. A configuration that promotes `no-baseline` to `error` asks for a baseline the run cannot have, so every command exits 2 rather than pass without one. `--config -` exits 2 when stdin is a terminal or delivers nothing but whitespace; an empty file is still a valid configuration.
+The configuration goes through the same parser and validation as `.drft/config.toml`, with nothing merged from other sources. Two settings configure nothing without a baseline, and both raise a [hint](reading.md#hints): a staleness rule promoted to `error` raises `inert-history-rule`, and an `[experimental.usage]` section raises `inert-usage-section`. A configuration that promotes `no-baseline` to `error` asks for a baseline the run cannot have, so every command exits 2 rather than pass without one. `--config -` exits 2 when stdin is a terminal or delivers nothing but whitespace, with or without a leading byte-order mark; an empty file is still a valid configuration.
 
 drft reads exactly the file you name. A path inside a repository is content a checkout can change, so name a file you trust.
 
