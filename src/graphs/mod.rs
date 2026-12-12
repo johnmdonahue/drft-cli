@@ -137,6 +137,7 @@ fn build_from_files(
                     &texts,
                     graph_files,
                     graph.edge_keys.clone(),
+                    &graph.required_keys,
                     findings,
                 );
                 // Use walked regular files before decoding, and raw parser
@@ -287,6 +288,7 @@ mod tests {
                 parser: "frontmatter".into(),
                 files: vec!["*.md".into()],
                 edge_keys: vec!["sources".into()],
+                required_keys: Vec::new(),
             },
         );
         let mut hints = Hints::default();

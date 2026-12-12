@@ -6,6 +6,7 @@ All notable changes to drft are documented here.
 
 ### Added
 
+- **A frontmatter graph can declare `required_keys`** (#195). Each file in the graph's scope that lacks one of these top-level keys raises the new `missing-key` rule, which defaults to `warn` and can be promoted to `error`. A file with no frontmatter block lacks every key, and a null or empty value counts as missing. A file whose block cannot be read raises `unreadable-frontmatter` instead.
 - **`--config <path>` and `--config -` name a configuration at call time** (#188). drft builds the graph from the start directory and the named configuration, read from a file or stdin, without discovering `.drft/config.toml`. Such a run reads no project state under `.drft/` and keeps no baseline: the staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option. A configuration that promotes `no-baseline` to `error` exits 2. A promoted staleness rule raises the new `inert-history-rule` hint, and an `[experimental.usage]` section raises `inert-usage-section`, because only a discovered project configuration can opt into usage collection. The missing-configuration error now names `--config`, and the invalid-graph-name error names the configuration's full path, as the other parse errors already did.
 
 ### Breaking changes

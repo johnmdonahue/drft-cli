@@ -352,6 +352,79 @@ fn unreadable_frontmatter_severity_is_configurable() {
     );
 }
 
+/// `required_keys` reports each file in the graph's scope that lacks a declared
+/// key, a file with no block included; `missing-key` promotes to `error`.
+#[test]
+fn missing_key_reports_files_in_scope_and_is_configurable() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("tasks")).unwrap();
+    fs::write(
+        dir.path().join("tasks/done.md"),
+        "---\ntitle: Done\nstatus: closed\n---\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("tasks/bare.md"), "# No block\n").unwrap();
+    fs::write(
+        dir.path().join("tasks/empty.md"),
+        "---\ntitle:\nstatus: open\n---\n",
+    )
+    .unwrap();
+    // Outside the graph's scope, so never checked.
+    fs::write(dir.path().join("notes.md"), "# Notes\n").unwrap();
+
+    let graph = "[graphs.tasks]\nparser = \"frontmatter\"\nfiles = [\"tasks/*.md\"]\nrequired_keys = [\"title\", \"status\"]\n";
+    let run = |rules: &str| {
+        fs::write(common::config_path(dir.path()), format!("{graph}{rules}")).unwrap();
+        drft_bin()
+            .args([
+                "-C",
+                dir.path().to_str().unwrap(),
+                "--format",
+                "json",
+                "check",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let output = run("");
+    assert_eq!(output.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let missing: Vec<(String, String)> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["name"] == "missing-key")
+        .map(|finding| {
+            (
+                finding["subject"].as_str().unwrap().to_string(),
+                finding["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        missing,
+        vec![
+            (
+                "tasks/bare.md".to_string(),
+                "lacks required keys `title`, `status`".to_string()
+            ),
+            (
+                "tasks/empty.md".to_string(),
+                "lacks required key `title` (empty)".to_string()
+            ),
+        ],
+        "{json}"
+    );
+
+    let output = run("\n[rules]\nmissing-key = \"error\"\n");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("unknown-rule"),
+        "the rule must be in BUILTIN_RULES or config silently configures nothing"
+    );
+}
+
 /// A file selected by text graphs cannot disappear at the UTF-8 decode seam.
 /// The finding is one per file even when graph scopes overlap, and it carries
 /// every namespace that could not read the file.
