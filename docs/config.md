@@ -67,7 +67,7 @@ In a Git repository, discovery applies the same three pattern sources as Git, in
 
 Machine-local sources can make graph membership differ between clones. A path ignored through either source stays out of the local graph and out of a newly written lockfile, just as it stays out of Git's untracked working-tree surface. Use repository `.gitignore` or configured `ignore` globs when every clone needs the same exclusion.
 
-In a native Jujutsu repository without a Git working tree, repository `.gitignore` files still apply and the two Git-only sources do not. Outside a Git or Jujutsu repository, drft does not consult repository ignore files. `.ignore` files never affect discovery.
+In a native Jujutsu repository without a Git working tree, repository `.gitignore` files still apply and the two Git-only sources do not. Outside a Git or Jujutsu repository, drft does not consult repository ignore files, including those of a clone, worktree, submodule, or Jujutsu repository inside the tree. `.ignore` files never affect discovery.
 
 Run `drft config --show-ignores` to list the repository `.gitignore` files drft consults and confirm which source classes are enabled. Add `--format json` for structured output. The command only reads configuration and ignore policy; it does not build the graph or update `.drft/lock.toml`.
 

@@ -153,8 +153,17 @@ fn filesystem_walker(root: &Path, policy: &IgnorePolicy) -> Walk {
         .git_global(false)
         .git_exclude(false);
 
-    if let Some(repository_root) = &policy.repository_root {
-        builder.current_dir(repository_root);
+    match &policy.repository_root {
+        Some(repository_root) => {
+            builder.current_dir(repository_root);
+        }
+        // Outside a repository no repository ignore file applies (#186). The
+        // `ignore` crate would otherwise read a `.gitignore` wherever a `.git`
+        // entry (directory or file) or a `.jj` directory sits at or above it,
+        // which a clone, worktree, submodule or jj repository inside the tree has.
+        None => {
+            builder.git_ignore(false);
+        }
     }
     // Explicit ignore files have the lowest precedence and later files win.
     // Git's order is repository `.gitignore`, info/exclude, global excludes,
@@ -508,6 +517,37 @@ mod tests {
             !files.iter().any(|f| f.path == "ignored.md"),
             "a repository-root anchored rule must apply below the graph root"
         );
+    }
+
+    #[test]
+    fn outside_a_repository_a_nested_repositorys_gitignore_is_not_read() {
+        // #186: the clone's own `.gitignore` hid `hidden.md` while
+        // `config --show-ignores` reported repository ignores disabled. A `.git`
+        // file (a worktree or submodule) and a `.jj` directory mark a repository
+        // for the `ignore` crate the same way.
+        let dir = TempDir::new().unwrap();
+        let clone = dir.path().join("clone");
+        fs::create_dir(&clone).unwrap();
+        init_git(&clone);
+        let linked = dir.path().join("linked");
+        fs::create_dir(&linked).unwrap();
+        fs::write(linked.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        let jj = dir.path().join("jj");
+        fs::create_dir_all(jj.join(".jj")).unwrap();
+        for repo in [&clone, &linked, &jj] {
+            fs::write(repo.join(".gitignore"), "hidden.md\n").unwrap();
+            fs::write(repo.join("hidden.md"), "h").unwrap();
+        }
+        assert!(
+            repository_root(dir.path()).is_none(),
+            "the fixture must sit outside a repository"
+        );
+
+        let files = walk(dir.path(), &[]).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        for hidden in ["clone/hidden.md", "linked/hidden.md", "jj/hidden.md"] {
+            assert!(paths.contains(&hidden), "{hidden} missing: {paths:?}");
+        }
     }
 
     #[test]
