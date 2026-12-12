@@ -47,7 +47,7 @@ drft has no setup mode and no flag for this. Whether `.drft/config.toml` and `.d
 
 **Untracked.** A clone gets no graph, nothing gates, and staleness is a fact about one working tree. Use it to run drft on a repository whose owners have not adopted it, or when drft is an authoring aid you reach for while writing rather than a check the project enforces. This repository is the second case; its `.gitignore` names both files with a comment saying so.
 
-Keep `.drft/lock.toml` a regular file. drft exits 2 before reading project state when it is a symlink, because a link a checkout delivered would make drft read whatever file it names. `drft lock` would replace a link with a regular file on its first write anyway. `.drft` itself must be a real directory.
+Keep `.drft/lock.toml` a regular file. When it is a symlink, every command in the project exits 2 before reading project state, because a link a checkout delivered would make drft read whatever file it names. drft also reads the lockfile only as a regular file, so a named pipe or device at that path is refused rather than read. `.drft` itself must be a real directory.
 
 Tracking never changes graph membership. drft prunes `.drft` structurally, so neither configuration, baselines, temporary lock writes, nor future project state appear in `drft nodes` or a generated lock.
 

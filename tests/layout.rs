@@ -401,6 +401,46 @@ fn a_symlinked_lockfile_is_refused_before_any_command_reads_it() {
     let missing = run_bounded(project.path(), home.path(), &["check"]);
     assert_eq!(missing.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("`.drft/lock.toml` is a symlink"));
+
+    // A legacy layout still wins: its migration guidance comes first.
+    fs::write(project.path().join("drft.lock"), "").unwrap();
+    let legacy = run_bounded(project.path(), home.path(), &["check"]);
+    assert_eq!(legacy.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&legacy.stderr).contains("drft.lock"));
+}
+
+/// A named pipe at the lockfile path itself, with no link, is refused where the
+/// lockfile is read rather than blocking the run.
+#[cfg(unix)]
+#[test]
+fn a_lockfile_that_is_not_a_regular_file_is_refused_when_read() {
+    let project = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    fs::write(
+        common::config_path(project.path()),
+        common::MARKDOWN_ONLY_CONFIG,
+    )
+    .unwrap();
+    fs::write(project.path().join("doc.md"), "# Doc\n").unwrap();
+    let pipe = project.path().join(".drft/lock.toml");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    for args in [&["check"][..], &["impact", "doc.md"], &["lock", "doc.md"]] {
+        let output = run_bounded(project.path(), home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("not a regular file"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    // Commands that never read the lockfile are unaffected.
+    let nodes = run_bounded(project.path(), home.path(), &["nodes", "--all"]);
+    assert_eq!(nodes.status.code(), Some(0));
 }
 
 #[cfg(unix)]

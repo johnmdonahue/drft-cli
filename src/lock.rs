@@ -164,9 +164,41 @@ pub fn exists(root: &Path) -> bool {
 /// caller as a corruption warning attached to the successful run of that very
 /// command.
 pub fn read_quiet(root: &Path) -> Option<Lock> {
-    let path = layout::lock_path(root);
-    let content = std::fs::read_to_string(path).ok()?;
+    let content = read_regular_file(&layout::lock_path(root)).ok()?;
     Lock::from_toml(&content).ok()
+}
+
+/// The lockfile's text, read only when the entry itself is a regular file.
+///
+/// `layout::reject_symlinked_lock` refuses a link before a command starts, but a
+/// graph build runs between that check and these reads. Opening without
+/// following links, without blocking, and checking the opened file's type closes
+/// that window, and refuses a named pipe or device placed at the path directly,
+/// which a checkout cannot create but an archive can.
+fn read_regular_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut file = {
+        use rustix::fs::{Mode, OFlags};
+        std::fs::File::from(rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let mut file = {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        std::fs::File::open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    Ok(content)
 }
 
 /// Read `.drft/lock.toml` from `root`. Returns `Ok(None)` when the file is absent or
@@ -177,8 +209,8 @@ pub fn read(root: &Path, hints: &mut Hints) -> Result<Option<Lock>> {
     if !exists(root) {
         return Ok(None);
     }
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
+    let content =
+        read_regular_file(&path).with_context(|| format!("failed to read {}", path.display()))?;
     match Lock::from_toml(&content) {
         Ok(lock) => Ok(Some(lock)),
         Err(e) => {
@@ -849,5 +881,29 @@ mod tests {
             std::os::unix::fs::symlink(root.join("a.md"), root.join("link.md")).unwrap();
             assert_eq!(current_hash(root, "link.md"), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lockfile_is_read_only_as_a_regular_file() {
+        // The command-level refusal runs before the graph build; this read runs
+        // after it, so it has to hold on its own.
+        let dir = TempDir::new().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "x").unwrap();
+        assert_eq!(read_regular_file(&real).unwrap(), "x");
+
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_regular_file(&link).is_err(), "a link is not followed");
+
+        // A pipe with no writer: a blocking open would hang here.
+        let pipe = dir.path().join("pipe.toml");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(read_regular_file(&pipe).is_err(), "a pipe is not read");
     }
 }
