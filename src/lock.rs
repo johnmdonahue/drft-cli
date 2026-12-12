@@ -441,9 +441,12 @@ pub fn write(root: &Path, lock: &Lock, _writer: &WriterLock) -> Result<()> {
         builder.permissions(std::fs::Permissions::from_mode(0o666));
     }
 
+    // Read through no link: a link swapped in during the run would otherwise
+    // lend its target's mode, such as a device's 0666, to the new lockfile.
     #[cfg(unix)]
-    let existing_permissions = match std::fs::metadata(&lock_path) {
-        Ok(metadata) => Some(metadata.permissions()),
+    let existing_permissions = match std::fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+        Ok(_) => None,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             return Err(error)
@@ -904,6 +907,12 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(read_regular_file(&pipe).is_err(), "a pipe is not read");
+        // Bounded, so a blocking open fails the test instead of hanging it.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(read_regular_file(&pipe).is_err()));
+        let refused = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a pipe blocked");
+        assert!(refused, "a pipe is not read");
     }
 }

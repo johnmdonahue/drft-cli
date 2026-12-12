@@ -10,7 +10,7 @@ All notable changes to drft are documented here.
 
 ### Breaking changes
 
-- **drft refuses a `.drft/lock.toml` symlink, and reads the lockfile only as a regular file.** `check`, `impact`, and `lock` read the baseline through such a link, so a cloned repository could make them read whatever it named; a link to a device hung them or exhausted memory. Now every command in a project whose lockfile is a symlink exits 2 before reading project state, including `graph`, `nodes`, `edges`, and `config --show-ignores`, which never read the lockfile. A spelling a case-insensitive filesystem treats as the same name is covered. A named pipe or device placed at the path itself is refused when the lockfile is read. `drft lock` replaced a link with a regular file on its first write, so only a project that never locked through its link depended on one.
+- **drft refuses a `.drft/lock.toml` symlink, and reads the lockfile only as a regular file.** `check`, `impact`, and `lock` read the baseline through such a link, so a cloned repository could make them read whatever it named; a link to a device hung them or exhausted memory. Now every command in a project whose lockfile is a symlink exits 2 before reading project state, including `graph`, `nodes`, `edges`, and `config --show-ignores`, which never read the lockfile. A spelling a case-insensitive filesystem treats as the same name is covered. A named pipe or device placed at the path itself is no longer read: `check`, `impact`, and a scoped `drft lock` exit 2, and `drft lock --all` replaces it with a regular file, raising `replaced-unreadable-lock`. `drft lock` replaced a link with a regular file on its first write, so only a project that never locked through its link depended on one.
 
 ### Fixes
 
