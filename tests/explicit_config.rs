@@ -183,7 +183,8 @@ fn a_named_configuration_never_opens_project_state_or_walks_up() {
 #[test]
 fn a_named_configuration_roots_at_the_start_directory_inside_a_project() {
     // Discovery from `proj/sub` would root at `proj`, whose configuration
-    // declares a different graph.
+    // declares a different graph, and would resolve the relative spec path
+    // against `proj`, where no spec exists.
     let temp = TempDir::new().unwrap();
     let proj = temp.path().join("proj");
     let sub = proj.join("sub");
@@ -195,25 +196,65 @@ fn a_named_configuration_roots_at_the_start_directory_inside_a_project() {
     .unwrap();
     fs::write(proj.join("top.md"), "# Top\n").unwrap();
     fs::write(sub.join("x.md"), "# X\n").unwrap();
-    let spec = temp.path().join("spec.toml");
-    fs::write(&spec, SPEC).unwrap();
+    fs::write(sub.join("spec.toml"), SPEC).unwrap();
 
     let output = run_in(
         &sub,
         &[
             "--config",
-            spec.to_str().unwrap(),
+            "spec.toml",
             "nodes",
             "--all",
             "--format",
             "json",
         ],
     );
-    assert_eq!(node_ids(&output), ["x.md"]);
-    assert!(
-        json(&output.stdout)["nodes"][0]["metadata"]
-            .get("@markdown")
-            .is_some()
+    assert_eq!(node_ids(&output), ["spec.toml", "x.md"]);
+    let document = json(&output.stdout);
+    let x = document["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "x.md")
+        .unwrap();
+    assert!(x["metadata"].get("@markdown").is_some(), "{x}");
+}
+
+#[test]
+fn config_show_ignores_with_a_named_configuration_reports_for_the_start_directory() {
+    let repo = TempDir::new().unwrap();
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let proj = repo.path().join("proj");
+    let sub = proj.join("sub");
+    fs::create_dir_all(proj.join("other")).unwrap();
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(common::config_path(&proj), SPEC).unwrap();
+    fs::write(repo.path().join(".gitignore"), "*.tmp\n").unwrap();
+    fs::write(proj.join("other/.gitignore"), "x\n").unwrap();
+    fs::write(sub.join(".gitignore"), "y\n").unwrap();
+    fs::write(repo.path().join("spec.toml"), SPEC).unwrap();
+
+    let output = run_in(
+        &sub,
+        &[
+            "--config",
+            "../../spec.toml",
+            "config",
+            "--show-ignores",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // Discovery would report for `proj`, including `other/.gitignore`.
+    assert_eq!(
+        json(&output.stdout)["gitignore"]["files"],
+        serde_json::json!(["../../.gitignore", ".gitignore"])
     );
 }
 
@@ -339,6 +380,8 @@ fn a_named_configuration_that_requires_a_baseline_fails_closed() {
                     .contains("no-baseline = \"error\""),
                 "{rule} {args:?}: {envelope}"
             );
+            // `config --show-ignores` discards load-time hints in both modes:
+            // a report about ignore sources has nowhere to put them.
             if args != ["config", "--show-ignores"] {
                 assert_eq!(
                     hint_loci(&envelope, "inert-usage-section"),
@@ -541,7 +584,7 @@ fn stdin_supplies_a_configuration_and_refuses_to_run_on_nothing() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(json(&output.stdout)["edges"].as_array().unwrap().len(), 1);
 
-    for nothing in ["", "\n", " \t\r\n"] {
+    for nothing in ["", "\n", " \t\r\n", "\u{feff}", "\u{feff}\n  \n"] {
         let output = run_with_stdin(
             root,
             &["--config", "-", "--format", "json", "check"],

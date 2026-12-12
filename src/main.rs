@@ -292,10 +292,10 @@ fn load_explicit(root: &Path, spec: &Path, hints: &mut Hints) -> Result<Config> 
             .read_to_string(&mut content)
             .context("failed to read the configuration from stdin")?;
         // An empty file is a valid configuration. Stdin with nothing but
-        // whitespace is far more often a pipe that delivered nothing, such as
-        // `echo "$UNSET"`, and running on defaults would answer as if it had
-        // worked.
-        if content.trim().is_empty() {
+        // whitespace, or a byte-order mark before it, is far more often a pipe
+        // that delivered nothing, such as `echo "$UNSET"`, and running on
+        // defaults would answer as if it had worked.
+        if content.trim_start_matches('\u{feff}').trim().is_empty() {
             anyhow::bail!("--config - read nothing but whitespace from stdin");
         }
         (content, "<stdin>".to_string())
