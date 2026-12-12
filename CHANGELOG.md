@@ -2,7 +2,7 @@
 
 All notable changes to drft are documented here.
 
-## Unreleased
+## 0.21.1 (2026-12-12)
 
 ### Changed
 
