@@ -172,30 +172,6 @@ fn coexistence_reports_both_conflicts_and_selects_neither() {
 }
 
 #[test]
-fn a_nearer_legacy_config_stops_before_a_farther_current_config() {
-    let outer = TempDir::new().unwrap();
-    let home = TempDir::new().unwrap();
-    fs::write(
-        common::config_path(outer.path()),
-        common::MARKDOWN_ONLY_CONFIG,
-    )
-    .unwrap();
-    let child = outer.path().join("child");
-    let work = child.join("work");
-    fs::create_dir_all(&work).unwrap();
-    fs::write(child.join("drft.toml"), LEGACY_CONFIG).unwrap();
-
-    let output = run(&work, home.path(), &["check"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("move `drft.toml` to `.drft/config.toml`")
-    );
-}
-
-#[test]
 fn init_refuses_an_orphan_legacy_lock_and_preserves_it() {
     let dir = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
@@ -250,8 +226,42 @@ fn init_keeps_its_exact_directory_scope() {
     );
 }
 
+/// A start directory with a `.drft` component, or one that is not a directory,
+/// is refused by every command that works on a root, and nothing is written.
 #[test]
-fn discovery_keeps_the_project_directory_as_graph_root_and_lock_location() {
+fn a_start_directory_that_cannot_be_a_root_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    fs::write(
+        common::config_path(dir.path()),
+        common::MARKDOWN_ONLY_CONFIG,
+    )
+    .unwrap();
+    fs::write(dir.path().join("doc.md"), "# Doc\n").unwrap();
+    let state = dir.path().join(".drft");
+    for args in [
+        &["check"][..],
+        &["init"],
+        &["graph"],
+        &["config", "--show-ignores"],
+    ] {
+        let output = run(&state, home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("inside a .drft directory"), "{stderr}");
+
+        let output = run(&dir.path().join("doc.md"), home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("not a directory"), "{stderr}");
+    }
+    assert!(!state.join(".drft").exists());
+}
+
+/// The start directory is the project. A configuration and baseline in a
+/// parent directory are not read, and the error names the directory drft ran in.
+#[test]
+fn a_configuration_above_the_start_directory_is_not_read() {
     let dir = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     fs::write(
@@ -263,19 +273,24 @@ fn discovery_keeps_the_project_directory_as_graph_root_and_lock_location() {
     let child = dir.path().join("child");
     fs::create_dir(&child).unwrap();
 
-    let output = run(&child, home.path(), &["lock", "../doc.md"]);
-    assert!(
-        output.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(dir.path().join(".drft/lock.toml").is_file());
-    assert!(!child.join(".drft/lock.toml").exists());
-    assert!(
-        fs::read_to_string(common::lock_path(dir.path()))
-            .unwrap()
-            .contains("path = \"doc.md\"")
-    );
+    for args in [
+        &["check"][..],
+        &["lock", "../doc.md"],
+        &["config", "--show-ignores"],
+    ] {
+        let output = run(&child, home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("no .drft/config.toml in"), "{stderr}");
+        assert!(stderr.contains("child"), "{stderr}");
+        assert!(
+            stderr.contains("Run drft from the project root, with paths relative to it; if this directory is the project root, run `drft init`."),
+            "{stderr}"
+        );
+    }
+    assert!(!dir.path().join(".drft/lock.toml").exists());
+    assert!(!child.join(".drft").exists());
 }
 
 #[test]
@@ -289,8 +304,6 @@ fn absolute_operands_match_a_canonicalized_graph_root() {
     .unwrap();
     let document = dir.path().join("doc.md");
     fs::write(&document, "# Doc\n").unwrap();
-    let child = dir.path().join("child");
-    fs::create_dir(&child).unwrap();
 
     // `-C` canonicalizes its operand. Keep the ordinary spelling on Windows to
     // exercise its non-verbatim/verbatim prefix equivalence; elsewhere use the
@@ -306,7 +319,7 @@ fn absolute_operands_match_a_canonicalized_graph_root() {
     .to_owned();
     let forward = native.replace('\\', "/");
     for operand in [&native, &forward] {
-        let output = run(&child, home.path(), &["lock", operand]);
+        let output = run(dir.path(), home.path(), &["lock", operand]);
         assert!(
             output.status.success(),
             "operand={operand:?}, stderr={}",
@@ -315,7 +328,7 @@ fn absolute_operands_match_a_canonicalized_graph_root() {
     }
 
     fs::remove_file(&document).unwrap();
-    let removed = run(&child, home.path(), &["lock", &native]);
+    let removed = run(dir.path(), home.path(), &["lock", &native]);
     assert!(
         removed.status.success(),
         "removed operand={native:?}, stderr={}",

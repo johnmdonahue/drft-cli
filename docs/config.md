@@ -11,7 +11,7 @@ sources:
 
 # Configuration
 
-`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft walks up to the nearest project containing either the current config or a legacy config marker. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs. To build a graph without a `.drft` directory, name the configuration at call time with `--config`.
+`.drft/config.toml` configures the walk, the graphs, and the rules. Its parent project directory is the graph root. drft reads it only in the start directory, the working directory or `-C`, and searches no directory above it. Every `.drft` directory and its descendants are reserved project state and stay outside filesystem graphs. To build a graph without a `.drft` directory, name the configuration at call time with `--config`.
 
 ## Naming a configuration at call time
 
@@ -29,7 +29,7 @@ EOF
 A run with `--config` behaves as follows:
 
 - It uses the start directory, the working directory or `-C`, as the graph root, and resolves a relative `--config` path against it.
-- It discovers nothing: it reads no configuration above the root and no project state under `.drft/`. The repository ignore sources described under [ignore](#ignore) still apply.
+- It reads no project state under `.drft/`. The repository ignore sources described under [ignore](#ignore) still apply.
 - It keeps no baseline. The staleness rules and `no-baseline` are not evaluated, `impact` reports no `removed-edge` or `removed-node` findings, and `drft lock` and `drft init` refuse the option.
 - It refuses a root that is not a directory or that lies inside a `.drft` directory.
 

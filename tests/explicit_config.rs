@@ -117,17 +117,12 @@ fn mkfifo(path: &Path) {
 
 #[cfg(unix)]
 #[test]
-fn a_named_configuration_never_opens_project_state_or_walks_up() {
+fn a_named_configuration_never_opens_project_state() {
     // Every state file a project-mode run would read is a named pipe, so opening
-    // any of them blocks. Discovery only stats paths, so the pipes do not catch
-    // it; `a_named_configuration_roots_at_the_start_directory_inside_a_project`
-    // does.
+    // any of them blocks.
     let temp = TempDir::new().unwrap();
-    let parent = temp.path().join("parent");
-    let root = parent.join("proj");
+    let root = temp.path().join("proj");
     fs::create_dir_all(root.join(".drft")).unwrap();
-    fs::create_dir_all(parent.join(".drft")).unwrap();
-    mkfifo(&parent.join(".drft/config.toml"));
     mkfifo(&root.join(".drft/config.toml"));
     mkfifo(&root.join(".drft/lock.toml"));
     // Legacy root files are refused before any project read; here they are
@@ -182,9 +177,8 @@ fn a_named_configuration_never_opens_project_state_or_walks_up() {
 
 #[test]
 fn a_named_configuration_roots_at_the_start_directory_inside_a_project() {
-    // Discovery from `proj/sub` would root at `proj`, whose configuration
-    // declares a different graph, and would resolve the relative spec path
-    // against `proj`, where no spec exists.
+    // The enclosing `proj` declares a different graph. The named spec, resolved
+    // against `proj/sub`, is the one used, and `proj` is never read.
     let temp = TempDir::new().unwrap();
     let proj = temp.path().join("proj");
     let sub = proj.join("sub");
@@ -251,7 +245,7 @@ fn config_show_ignores_with_a_named_configuration_reports_for_the_start_director
         ],
     );
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    // Discovery would report for `proj`, including `other/.gitignore`.
+    // A report for `proj` would include `other/.gitignore`.
     assert_eq!(
         json(&output.stdout)["gitignore"]["files"],
         serde_json::json!(["../../.gitignore", ".gitignore"])

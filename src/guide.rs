@@ -283,7 +283,7 @@ fn exact_paths() -> Semantics {
     semantics(
         "paths",
         "exact-node-path",
-        "Exact cwd-relative, graph-root-contained node paths; no fallback or expansion.",
+        "Exact node paths relative to the start directory, which is the graph root; no fallback or expansion.",
     )
 }
 fn guard(record: &mut Operational) {
