@@ -214,6 +214,98 @@ fn an_unreadable_frontmatter_block_reaches_check() {
     );
 }
 
+/// #187: a repeated key used to keep its last value in silence. It is reported
+/// at the repeat, and the block yields neither metadata nor edges.
+#[test]
+fn a_repeated_frontmatter_key_is_reported_and_drops_the_block() {
+    let dir = TempDir::new().unwrap();
+    fs::write(common::config_path(dir.path()), DEFAULT_CONFIG).unwrap();
+    fs::write(
+        dir.path().join("a.md"),
+        "---\nrank: 70\nsources: [b.md]\nrank: 71\n---\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("b.md"), "# B\n").unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    let check = drft_bin().args(["-C", root, "check"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("warn[unreadable-frontmatter]: a.md:4")
+            && stdout.contains("`rank` twice (first on line 2)"),
+        "got: {stdout}"
+    );
+
+    let nodes = drft_bin()
+        .args(["-C", root, "nodes", "a.md", "--format", "json"])
+        .output()
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&nodes.stdout).unwrap();
+    assert!(
+        document["nodes"][0]["metadata"]
+            .get("@frontmatter")
+            .is_none(),
+        "{document}"
+    );
+    let edges = drft_bin()
+        .args([
+            "-C",
+            root,
+            "edges",
+            "a.md",
+            "--namespace",
+            "frontmatter",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&edges.stdout).unwrap();
+    assert_eq!(document["edges"], serde_json::json!([]), "{document}");
+}
+
+/// A repeated key's text reaches the message, so text output escapes it: one
+/// finding stays one line.
+#[test]
+fn a_repeated_key_with_a_line_break_stays_on_one_line() {
+    let dir = TempDir::new().unwrap();
+    fs::write(common::config_path(dir.path()), DEFAULT_CONFIG).unwrap();
+    fs::write(
+        dir.path().join("a.md"),
+        "---\n\"x\\ny\": 1\n\"x\\ny\": 2\n---\n",
+    )
+    .unwrap();
+    let check = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "check"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    let finding: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("unreadable-frontmatter"))
+        .collect();
+    assert_eq!(finding.len(), 1, "{stdout}");
+    assert!(finding[0].contains("`x\\ny` twice"), "{stdout}");
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("y`")),
+        "{stdout}"
+    );
+
+    // The coloured renderer escapes the same way.
+    let colored = drft_bin()
+        .args([
+            "-C",
+            dir.path().to_str().unwrap(),
+            "--color",
+            "always",
+            "check",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&colored.stdout);
+    assert!(stdout.contains("`x\\ny` twice"), "{stdout}");
+}
+
 /// `unreadable-frontmatter` promotes to `error` and fails the run, and `off`
 /// silences it — the property that makes it a rule rather than a hint.
 #[test]
