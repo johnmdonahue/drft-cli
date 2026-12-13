@@ -248,7 +248,24 @@ mod tests {
             let n = names(&findings);
             assert!(n.contains(&("stale-edge", "index.md")), "{after}: {n:?}");
             assert!(n.contains(&("stale-node", "target")), "{after}: {n:?}");
+            for finding in &findings {
+                assert_eq!(finding.message, "hash (none) ≠ locked b3:t", "{after}");
+            }
         }
+    }
+
+    #[test]
+    fn a_hand_edited_locked_hash_is_shortened_by_characters() {
+        // A lockfile is a text file; a stored hash with a multi-byte character
+        // where a byte slice would split it must render, not abort the run.
+        let mut locked = Lock::from_composed(&composed_linking(Some(fs_node("b3:t"))));
+        let entry = locked.nodes.get_mut("index.md").unwrap();
+        entry
+            .edges
+            .insert("target".into(), Some("b3:123456789é…".into()));
+        let findings = evaluate(&composed_linking(Some(typed_node("directory"))), &locked);
+        let stale = findings.iter().find(|f| f.name == "stale-edge").unwrap();
+        assert_eq!(stale.message, "hash (none) ≠ locked b3:123456789é");
     }
 
     #[test]
