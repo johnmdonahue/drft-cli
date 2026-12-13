@@ -9,12 +9,11 @@
 //! or a symlink lost the content it was locked with. Both are a changed hash.
 //!
 //! Findings: `stale-node`, `stale-edge`, `new-edge`, `removed-edge`,
-//! `removed-node`, `unlocked-node`. A stale node subsumes its outbound
-//! `stale-edge` findings and a removed node subsumes its `removed-edge` findings,
-//! both decided here. An unlocked node subsumes its outbound `new-edge` findings
-//! too, but that one is decided in [`super::check`] after severity and ignore
-//! globs are applied — silencing the subsuming rule must not silence what it
-//! subsumes.
+//! `removed-node`, `unlocked-node`. A removed node subsumes its `removed-edge`
+//! findings, decided here. A stale node subsumes its outbound `stale-edge`
+//! findings and an unlocked node its outbound `new-edge` findings, but those are
+//! decided in [`super::check`] after severity and ignore globs are applied —
+//! silencing the subsuming rule must not silence what it subsumes.
 
 use std::collections::HashSet;
 
@@ -37,7 +36,6 @@ pub const RULES: &[&str] = &[
 /// Evaluate staleness findings for `graph` against `lock`.
 pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut stale_nodes: HashSet<&str> = HashSet::new();
 
     // unlocked-node: a node that *could* be locked has no entry in the lockfile,
     // so every rule below compares it against nothing and reports nothing.
@@ -74,7 +72,6 @@ pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
         };
         let (current, locked) = (node.fs_hash(), locked.hash.as_deref());
         if current != locked {
-            stale_nodes.insert(path.as_str());
             findings.push(Finding::warn(
                 "stale-node",
                 path,
@@ -97,10 +94,6 @@ pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
         match locked_target_hash {
             // The edge is locked: compare the target's hash to derive staleness.
             Some(locked_hash) => {
-                // A stale source subsumes its outbound stale-edge findings.
-                if stale_nodes.contains(edge.source.as_str()) {
-                    continue;
-                }
                 // A target with no node is `unresolved-edge`'s to report,
                 // whatever the lock recorded for it.
                 let Some(target) = graph.nodes.get(&edge.target) else {
@@ -339,19 +332,16 @@ mod tests {
     }
 
     #[test]
-    fn stale_source_subsumes_its_outbound_stale_edge() {
-        // index.md edited AND setup.md edited: index is stale-node, so its
-        // outbound stale-edge to setup is subsumed; setup is stale-node.
+    fn a_stale_source_still_raises_its_outbound_stale_edge() {
+        // index.md edited AND setup.md edited. The evaluator reports both, and
+        // policy decides whether index's stale-node subsumes its stale-edge.
         let locked = Lock::from_composed(&composed_with("b3:idx", "b3:setup"));
         let current = composed_with("b3:idx2", "b3:setup2");
         let findings = evaluate(&current, &locked);
         let n = names(&findings);
         assert!(n.contains(&("stale-node", "index.md")));
         assert!(n.contains(&("stale-node", "setup.md")));
-        assert!(
-            !n.contains(&("stale-edge", "index.md")),
-            "stale node subsumes its outbound stale-edge, got {n:?}"
-        );
+        assert!(n.contains(&("stale-edge", "index.md")), "{n:?}");
     }
 
     #[test]

@@ -110,7 +110,7 @@ A fragment is only checked against a target some parser read. A link into a `.rs
 
 A finding is about an item in the graph. A statement about the _run_ that produced it — an unknown rule name, a selector that matched nothing — is a [hint](../reading.md#hints) instead, carried on the result document rather than in `diagnostics`.
 
-Staleness is computed locally — per node and per edge, with no recursive propagation — so dependency cycles can't loop or produce ambiguous staleness. A stale node subsumes its outbound `stale-edge` findings; a removed node subsumes its `removed-edge` findings.
+Staleness is computed locally — per node and per edge, with no recursive propagation — so dependency cycles can't loop or produce ambiguous staleness. A stale node subsumes its outbound `stale-edge` findings; a removed node subsumes its `removed-edge` findings. A stale node's subsumption, like an unlocked node's, is applied after severity and ignore globs, and only by a `stale-node` at least as severe as the `stale-edge`. So silencing `stale-node`, ignoring a path under it, or promoting only `stale-edge` to `error` keeps the edge findings.
 
 ## Per-rule configuration
 

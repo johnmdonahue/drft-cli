@@ -526,6 +526,52 @@ fn silencing_unlocked_node_restores_the_new_edges_it_subsumes() {
     );
 }
 
+/// Silencing `stale-node` restores the `stale-edge` findings it stands in for,
+/// and a `warn` `stale-node` does not hide an `error` `stale-edge`: with both
+/// files edited, a run gating on `stale-edge` alone must still fail.
+#[test]
+fn stale_node_subsumes_stale_edge_only_after_policy() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap();
+    fs::write(common::config_path(dir.path()), MD_CONFIG).unwrap();
+    fs::write(dir.path().join("a.md"), "[b](b.md)\n").unwrap();
+    fs::write(dir.path().join("b.md"), "# B").unwrap();
+    let run = |args: &[&str]| drft_bin().args(["-C", root]).args(args).output().unwrap();
+    assert!(run(&["lock", "--all"]).status.success());
+    fs::write(dir.path().join("a.md"), "[b](b.md) edited\n").unwrap();
+    fs::write(dir.path().join("b.md"), "# B edited").unwrap();
+
+    let check_with = |rules: &str| {
+        fs::write(
+            common::config_path(dir.path()),
+            format!("{MD_CONFIG}\n[rules]\n{rules}\n"),
+        )
+        .unwrap();
+        let out = run(&["check"]);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    let (_, subsumed) = check_with("");
+    assert!(subsumed.contains("warn[stale-node]: a.md"), "{subsumed}");
+    assert!(!subsumed.contains("stale-edge"), "{subsumed}");
+
+    let (_, silenced) = check_with("stale-node = \"off\"");
+    assert!(
+        silenced.contains("warn[stale-edge]: a.md:1 → b.md"),
+        "{silenced}"
+    );
+
+    let (code, gated) = check_with("stale-edge = \"error\"");
+    assert_eq!(code, Some(1), "{gated}");
+    assert!(
+        gated.contains("error[stale-edge]: a.md:1 → b.md"),
+        "{gated}"
+    );
+}
+
 /// Subsuming must not weaken the run. A `warn` `unlocked-node` standing in for an
 /// `error` `new-edge` would turn exit 1 into exit 0 — a repo gating CI on
 /// `new-edge` would stop failing with nothing saying so.
