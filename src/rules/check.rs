@@ -117,7 +117,8 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
     });
 
     // A standing finding subsumes another on the same subject when one fact lies
-    // behind both: an unlocked node is why each of its outbound edges is new, and
+    // behind both: an unlocked node is why each of its outbound edges is new, an
+    // edited node is the one thing to re-read for each of its outbound edges, and
     // a file whose metadata could not be read is why it lacks required keys.
     //
     // Decided here rather than where the findings are derived, and only over what
@@ -125,7 +126,9 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
     // `unlocked-node` — with `off`, or with the `ignore` glob the rules reference
     // recommends for a source tree — also dropped the `new-edge` findings it was
     // standing in for, so a node configured to be quieter went completely dark and
-    // lost coverage that predates this rule.
+    // lost coverage that predates this rule. `stale-node` subsumed `stale-edge`
+    // that way too, so a repo gating on `stale-edge` alone passed an edited
+    // source whose dependency had changed.
     // Subsuming must not weaken the run. A `warn` `unlocked-node` standing in for
     // an `error` `new-edge` would turn exit 1 into exit 0 — a repo gating CI on
     // `new-edge` would stop failing without anything saying so, which is the shape
@@ -133,6 +136,7 @@ pub fn apply_policy(mut findings: Vec<Finding>, config: &Config) -> Vec<Finding>
     // subsumed by one at least as severe as itself.
     const SUBSUMES: &[(&str, &str)] = &[
         ("unlocked-node", "new-edge"),
+        ("stale-node", "stale-edge"),
         ("unreadable-frontmatter", "missing-key"),
         ("unreadable-text", "missing-key"),
     ];

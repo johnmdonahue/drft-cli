@@ -2,6 +2,13 @@
 
 All notable changes to drft are documented here.
 
+## Unreleased
+
+### Fixed
+
+- **A link locked while its target was missing now goes stale once a readable file enters the graph there** (#185). The lock records no target hash for a missing, ignored, or directory target, and `check` treated that as nothing to compare, so the linking file never reported a dependency that gained content after it was locked. `stale-edge` now reports it, rendering the absent hash as `(none)`. The reverse is reported too: a locked file that becomes a directory, a symlink, or unreadable raises `stale-node`, and a file locked against it raises `stale-edge`. A target that stops resolving still raises `unresolved-edge` rather than `stale-edge`. A lockfile hash containing a multi-byte character no longer aborts the run when a finding displays it.
+- **Silencing `stale-node` no longer hides `stale-edge`.** A stale node subsumed its outbound `stale-edge` findings before severity and ignore globs were applied. Turning `stale-node` off, ignoring a path under it, or promoting only `stale-edge` to `error` therefore dropped an edited file's edge findings, and a run gating on `stale-edge` passed. The subsumption now happens after policy, as `unlocked-node`'s does, and only when the `stale-node` finding is at least as severe.
+
 ## 0.21.1 (2026-12-12)
 
 ### Changed

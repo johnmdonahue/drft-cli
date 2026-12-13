@@ -450,6 +450,34 @@ fn an_unlocked_target_of_a_locked_edge_does_not_claim_it_is_unchecked() {
     );
 }
 
+/// A file locked while its link target was missing has a dependency that gained
+/// content nobody reviewed it against once the target appears. Locking and then
+/// editing the target must not hide that behind the target's own `stale-node`.
+#[test]
+fn a_target_missing_at_lock_time_stales_its_dependent_when_it_appears() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap();
+    fs::write(common::config_path(dir.path()), MD_CONFIG).unwrap();
+    fs::write(dir.path().join("a.md"), "# A\n\n[n](new.md)\n").unwrap();
+    let run = |args: &[&str]| drft_bin().args(["-C", root]).args(args).output().unwrap();
+
+    assert!(run(&["lock", "--all"]).status.success());
+    fs::write(dir.path().join("new.md"), "# New").unwrap();
+    assert!(run(&["lock", "new.md"]).status.success());
+    fs::write(dir.path().join("new.md"), "# New edited").unwrap();
+
+    let stdout = String::from_utf8_lossy(&run(&["check"]).stdout).into_owned();
+    assert!(
+        stdout.contains("warn[stale-edge]: a.md:3 → new.md (hash b3:"),
+        "stdout={stdout:?}"
+    );
+    assert!(stdout.contains("≠ locked (none))"), "stdout={stdout:?}");
+    assert!(
+        stdout.contains("warn[stale-node]: new.md"),
+        "stdout={stdout:?}"
+    );
+}
+
 /// Silencing `unlocked-node` restores the `new-edge` findings it stands in for.
 ///
 /// The subsumption is applied after severity and ignore globs, so a node
@@ -495,6 +523,52 @@ fn silencing_unlocked_node_restores_the_new_edges_it_subsumes() {
         silenced.matches("new-edge").count(),
         2,
         "both edges must be reported once the subsuming rule is off: {silenced}"
+    );
+}
+
+/// Silencing `stale-node` restores the `stale-edge` findings it stands in for,
+/// and a `warn` `stale-node` does not hide an `error` `stale-edge`: with both
+/// files edited, a run gating on `stale-edge` alone must still fail.
+#[test]
+fn stale_node_subsumes_stale_edge_only_after_policy() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap();
+    fs::write(common::config_path(dir.path()), MD_CONFIG).unwrap();
+    fs::write(dir.path().join("a.md"), "[b](b.md)\n").unwrap();
+    fs::write(dir.path().join("b.md"), "# B").unwrap();
+    let run = |args: &[&str]| drft_bin().args(["-C", root]).args(args).output().unwrap();
+    assert!(run(&["lock", "--all"]).status.success());
+    fs::write(dir.path().join("a.md"), "[b](b.md) edited\n").unwrap();
+    fs::write(dir.path().join("b.md"), "# B edited").unwrap();
+
+    let check_with = |rules: &str| {
+        fs::write(
+            common::config_path(dir.path()),
+            format!("{MD_CONFIG}\n[rules]\n{rules}\n"),
+        )
+        .unwrap();
+        let out = run(&["check"]);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    let (_, subsumed) = check_with("");
+    assert!(subsumed.contains("warn[stale-node]: a.md"), "{subsumed}");
+    assert!(!subsumed.contains("stale-edge"), "{subsumed}");
+
+    let (_, silenced) = check_with("stale-node = \"off\"");
+    assert!(
+        silenced.contains("warn[stale-edge]: a.md:1 → b.md"),
+        "{silenced}"
+    );
+
+    let (code, gated) = check_with("stale-edge = \"error\"");
+    assert_eq!(code, Some(1), "{gated}");
+    assert!(
+        gated.contains("error[stale-edge]: a.md:1 → b.md"),
+        "{gated}"
     );
 }
 

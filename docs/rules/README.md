@@ -32,7 +32,7 @@ The rule set is deliberately drift-focused. [`staleness.rs`](../../src/rules/sta
 | ------------------------ | ---------------------------------------------------------------------- |
 | `stale-node`             | A node's current hash differs from its locked hash                     |
 | `stale-edge`             | An edge's locked target hash differs from the target's                 |
-| `new-edge`               | A current edge has no locked target hash                               |
+| `new-edge`               | A current edge is not in its source's lock entry                       |
 | `removed-edge`           | The lockfile has an edge absent from the graph                         |
 | `removed-node`           | The lockfile has a node absent from the graph                          |
 | `unresolved-edge`        | An edge target has no defining node (URIs excepted)                    |
@@ -92,6 +92,8 @@ A node with no entry of its own can still be the target of a locked edge, whose 
 
 **A link to a directory tracks the directory, not its contents.** Directories are nodes, so the edge resolves and `unresolved-edge` stays quiet — but directories carry no hash, so nothing inside one is tracked and no descendant's change makes the linking file stale. A doc citing `` `src/` `` reads as an inventory of that tree and is not one. Link the file that carries what the prose claims — `src/lib.rs` over `src/` — when you want the promise tracked.
 
+**A hash that appears or disappears is a changed hash.** A link locked while its target was missing, ignored, or a directory records no target hash. When a readable file later enters the graph at that path, the linking file was never reviewed against it, so `stale-edge` reports it, with `(none)` standing for the absent hash. The reverse counts too: a locked file that becomes a directory, a symlink, or unreadable is `stale-node`, and a file locked against it is `stale-edge`. A directory or symlink appearing where a target was missing carries no hash either, so it resolves the link without making it stale. A target that stops resolving raises `unresolved-edge` instead of `stale-edge`.
+
 `unresolved-edge` carries a `cause` when the link text would resolve from the graph root but not from the declaring file. Links resolve relative to the file that declares them, so a root-relative path fails against a target nobody wrote and reads as a typo; the `cause` names the base and suggests the rewrite. It is withheld for paths written `./`, `../`, or `/`, which are relative by intent. The check runs per link occurrence, so a target cited from several places carries the cause when any one of those links is bare. The finding names every line, while the cause names the available source lines carrying the selected bare spelling. It renders as an indented line under the finding in text output and as a `cause` field in JSON.
 
 `unresolved-fragment` checks the other half of a link. A markdown parser publishes the `#fragment` addresses each file it reads answers to — the GitHub slug of every heading, in document order, with GitHub's `-1` disambiguator on a repeat — and a link carrying a fragment its target does not define is a broken reference that the file existing does not save. The finding names the citing line rather than the edge, so a source citing two anchors of one target implicates only the wrong one.
@@ -108,7 +110,7 @@ A fragment is only checked against a target some parser read. A link into a `.rs
 
 A finding is about an item in the graph. A statement about the _run_ that produced it — an unknown rule name, a selector that matched nothing — is a [hint](../reading.md#hints) instead, carried on the result document rather than in `diagnostics`.
 
-Staleness is computed locally — per node and per edge, with no recursive propagation — so dependency cycles can't loop or produce ambiguous staleness. A stale node subsumes its outbound `stale-edge` findings; a removed node subsumes its `removed-edge` findings.
+Staleness is computed locally — per node and per edge, with no recursive propagation — so dependency cycles can't loop or produce ambiguous staleness. A stale node subsumes its outbound `stale-edge` findings; a removed node subsumes its `removed-edge` findings. A stale node's subsumption, like an unlocked node's, is applied after severity and ignore globs, and only by a `stale-node` at least as severe as the `stale-edge`. So silencing `stale-node`, ignoring a path under it, or promoting only `stale-edge` to `error` keeps the edge findings.
 
 ## Per-rule configuration
 
