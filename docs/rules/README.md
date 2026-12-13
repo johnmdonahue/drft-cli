@@ -32,7 +32,7 @@ The rule set is deliberately drift-focused. [`staleness.rs`](../../src/rules/sta
 | ------------------------ | ---------------------------------------------------------------------- |
 | `stale-node`             | A node's current hash differs from its locked hash                     |
 | `stale-edge`             | An edge's locked target hash differs from the target's                 |
-| `new-edge`               | A current edge has no locked target hash                               |
+| `new-edge`               | A current edge is not in its source's lock entry                       |
 | `removed-edge`           | The lockfile has an edge absent from the graph                         |
 | `removed-node`           | The lockfile has a node absent from the graph                          |
 | `unresolved-edge`        | An edge target has no defining node (URIs excepted)                    |
@@ -91,6 +91,8 @@ Narrowing it this way gives up what the rule reports — an ignored path with no
 A node with no entry of its own can still be the target of a locked edge, whose recorded target hash catches an edit to it. `unlocked-node` reports the absent baseline, not an absence of checking.
 
 **A link to a directory tracks the directory, not its contents.** Directories are nodes, so the edge resolves and `unresolved-edge` stays quiet — but directories carry no hash, so nothing inside one is tracked and no descendant's change makes the linking file stale. A doc citing `` `src/` `` reads as an inventory of that tree and is not one. Link the file that carries what the prose claims — `src/lib.rs` over `src/` — when you want the promise tracked.
+
+**A hash that appears or disappears is a changed hash.** A link locked while its target was missing, ignored, or a directory records no target hash. When a file later appears at that path, the linking file was never reviewed against it, so `stale-edge` reports it, with `(none)` standing for the absent hash. The reverse counts too: a locked file that becomes a directory or a symlink is `stale-node`, and a file linking to it is `stale-edge`. A target that stops resolving is reported by `unresolved-edge` alone.
 
 `unresolved-edge` carries a `cause` when the link text would resolve from the graph root but not from the declaring file. Links resolve relative to the file that declares them, so a root-relative path fails against a target nobody wrote and reads as a typo; the `cause` names the base and suggests the rewrite. It is withheld for paths written `./`, `../`, or `/`, which are relative by intent. The check runs per link occurrence, so a target cited from several places carries the cause when any one of those links is bare. The finding names every line, while the cause names the available source lines carrying the selected bare spelling. It renders as an indented line under the finding in text output and as a `cause` field in JSON.
 

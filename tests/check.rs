@@ -450,6 +450,34 @@ fn an_unlocked_target_of_a_locked_edge_does_not_claim_it_is_unchecked() {
     );
 }
 
+/// A file locked while its link target was missing has a dependency that gained
+/// content nobody reviewed it against once the target appears. Locking and then
+/// editing the target must not hide that behind the target's own `stale-node`.
+#[test]
+fn a_target_missing_at_lock_time_stales_its_dependent_when_it_appears() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap();
+    fs::write(common::config_path(dir.path()), MD_CONFIG).unwrap();
+    fs::write(dir.path().join("a.md"), "# A\n\n[n](new.md)\n").unwrap();
+    let run = |args: &[&str]| drft_bin().args(["-C", root]).args(args).output().unwrap();
+
+    assert!(run(&["lock", "--all"]).status.success());
+    fs::write(dir.path().join("new.md"), "# New").unwrap();
+    assert!(run(&["lock", "new.md"]).status.success());
+    fs::write(dir.path().join("new.md"), "# New edited").unwrap();
+
+    let stdout = String::from_utf8_lossy(&run(&["check"]).stdout).into_owned();
+    assert!(
+        stdout.contains("warn[stale-edge]: a.md:3 → new.md (hash b3:"),
+        "stdout={stdout:?}"
+    );
+    assert!(stdout.contains("≠ locked (none))"), "stdout={stdout:?}");
+    assert!(
+        stdout.contains("warn[stale-node]: new.md"),
+        "stdout={stdout:?}"
+    );
+}
+
 /// Silencing `unlocked-node` restores the `new-edge` findings it stands in for.
 ///
 /// The subsumption is applied after severity and ignore globs, so a node
