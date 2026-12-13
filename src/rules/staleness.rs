@@ -101,9 +101,9 @@ pub fn evaluate(graph: &Graph, lock: &Lock) -> Vec<Finding> {
                 if stale_nodes.contains(edge.source.as_str()) {
                     continue;
                 }
-                // A target the graph does not resolve is `unresolved-edge`'s to
-                // report, whatever the lock recorded for it.
-                let Some(target) = graph.nodes.get(&edge.target).filter(|n| n.is_resolved()) else {
+                // A target with no node is `unresolved-edge`'s to report,
+                // whatever the lock recorded for it.
+                let Some(target) = graph.nodes.get(&edge.target) else {
                     continue;
                 };
                 let (current, locked) = (target.fs_hash(), locked_hash.as_deref());
@@ -239,9 +239,10 @@ mod tests {
 
     #[test]
     fn a_target_that_loses_its_hash_goes_stale() {
-        // A file that became a directory or a symlink no longer carries the
-        // content the source was locked against, and is itself stale.
-        for after in ["directory", "symlink"] {
+        // A file that became a directory or a symlink, or one whose bytes can
+        // no longer be read, no longer carries the content the source was
+        // locked against, and is itself stale.
+        for after in ["directory", "symlink", "file"] {
             let locked = Lock::from_composed(&composed_linking(Some(fs_node("b3:t"))));
             let current = composed_linking(Some(typed_node(after)));
             let findings = evaluate(&current, &locked);
@@ -397,7 +398,12 @@ mod tests {
         let current = compose(&GraphSet::new(vec![fs]));
 
         let findings = evaluate(&current, &locked);
-        assert!(names(&findings).contains(&("new-edge", "index.md")));
+        let n = names(&findings);
+        assert!(n.contains(&("new-edge", "index.md")));
+        // A node with no lock entry has no locked hash to differ from: it is
+        // unlocked, not stale.
+        assert!(n.contains(&("unlocked-node", "extra.md")), "{n:?}");
+        assert!(!n.contains(&("stale-node", "extra.md")), "{n:?}");
     }
 
     #[test]
