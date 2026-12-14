@@ -37,7 +37,7 @@ fn impact_shows_transitive_dependents() {
 fn impact_defaults_to_one_hop() {
     // The question asked at an edit is "what names this file directly" — each hit
     // a promise someone wrote down. `index.md` sits a hop further back and is
-    // reported only by its JSON radius, not enumerated.
+    // counted, not enumerated.
     let dir = TempDir::new().unwrap();
     fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
     fs::write(dir.path().join("index.md"), "[setup](setup.md)").unwrap();
@@ -59,9 +59,47 @@ fn impact_defaults_to_one_hop() {
         "depth-2 node should not be enumerated by default, got: {stdout}"
     );
     assert!(output.status.success());
-    // The wider set is still signalled rather than hidden.
-    let v = impact_json(dir.path(), &["config.md"]);
-    assert_eq!(entry(&v, "setup.md")["impact_radius"], 1, "{v}");
+    // The wider set is still signalled rather than hidden, and only while there
+    // is one.
+    assert!(
+        stdout.contains("1 more node beyond --depth 1; widen with --depth all\n"),
+        "{stdout}"
+    );
+    assert_eq!(impact_json(dir.path(), &["config.md"])["beyond_depth"], 1);
+    let v = impact_json(dir.path(), &["config.md", "--depth", "all"]);
+    assert_eq!(v["beyond_depth"], 0, "{v}");
+    let setup = entry(&v, "setup.md");
+    assert!(setup.get("impact_radius").is_none(), "{v}");
+    assert!(setup.get("betweenness").is_none(), "{v}");
+    // Outbound counts what lies past the bound in its own direction.
+    let out = impact_json(dir.path(), &["index.md", "--direction", "outbound"]);
+    assert_eq!(out["beyond_depth"], 1, "{out}");
+    fs::write(dir.path().join("root.md"), "[index](index.md)").unwrap();
+    let two = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "config.md"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&two.stdout)
+            .contains("2 more nodes beyond --depth 1; widen with --depth all\n"),
+        "{}",
+        String::from_utf8_lossy(&two.stdout)
+    );
+    fs::remove_file(dir.path().join("root.md")).unwrap();
+    let all = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap()])
+        .args(["impact", "config.md", "--depth", "all"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&all.stdout).contains("beyond --depth"));
+    // Nothing past the bound at the default depth either: `index.md` is the end.
+    let edge = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "setup.md"])
+        .output()
+        .unwrap();
+    let edge = String::from_utf8_lossy(&edge.stdout);
+    assert!(edge.contains("index.md"), "{edge}");
+    assert!(!edge.contains("beyond --depth"), "{edge}");
 }
 
 #[test]
@@ -468,6 +506,11 @@ fn a_deleted_path_seeds_the_files_still_linking_it() {
         stdout.contains("other.md:3 → gone.md (depth 1)\n"),
         "{stdout}"
     );
+    let v = impact_json(dir.path(), &["gone.md"]);
+    assert_eq!(
+        entry(&v, "other.md")["fix"],
+        "gone.md is not in the graph, so other.md:3 links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
+    );
     assert!(
         stdout.contains("warn[unresolved-edge]: other.md:3 → gone.md"),
         "{stdout}"
@@ -737,6 +780,28 @@ fn the_unparsed_seed_hint_is_quiet_when_nothing_is_unseen() {
     .unwrap();
     let every_file = run("lib.rs");
     assert!(!every_file.contains("unparsed-seed"), "{every_file}");
+}
+
+/// Each path that is not in the graph gets its own clause, carrying the lines of
+/// its own links.
+#[test]
+fn each_absent_target_carries_its_own_lines() {
+    let dir = working_set();
+    fs::write(
+        dir.path().join("list.md"),
+        "[one](gone1.md)\n\n[two](gone2.md)\n",
+    )
+    .unwrap();
+    let v = impact_json(dir.path(), &["gone1.md", "gone2.md"]);
+    let fix = entry(&v, "list.md")["fix"].as_str().unwrap().to_string();
+    assert!(
+        fix.starts_with("gone1.md is not in the graph, so list.md:1 links"),
+        "{fix}"
+    );
+    assert!(
+        fix.contains("; gone2.md is not in the graph, so list.md:3 links"),
+        "{fix}"
+    );
 }
 
 /// An empty list reads as no dependents, which is also what a failed upstream

@@ -2,6 +2,13 @@
 
 All notable changes to drft are documented here.
 
+## Unreleased
+
+### Breaking changes
+
+- **`drft impact` counts what lies past `--depth` instead of ranking metrics.** JSON entries no longer carry `impact_radius` or `betweenness`, which counted the whole graph whatever the direction and depth, nodes already listed included, so they could not say whether widening would add anything. The result order is unchanged. A new top-level `beyond_depth` is the number of entries `--depth all` would add, and text says `N more nodes beyond --depth d; widen with --depth all` after the results when it is above 0.
+- **`drft impact`'s `fix` names a linked path that is not in the graph.** A file linking one reads `docs/old.md is not in the graph, so README.md:3 links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose`, where it used to say the path "may change". An outbound entry that is not in the graph reads `docs/note.md:2 links docs/missing.md, which is not in the graph — repair or remove each link to it, unless the path is excluded from the graph on purpose`.
+
 ## 0.22.0 (2026-12-13)
 
 ### Breaking changes

@@ -1961,6 +1961,7 @@ fn run_impact(
     };
     hint_unparsed_seeds(&composed, config, &seeds, dir, hints)?;
     let impacted = impact::compute(&composed, &seeds, dir, depth.max_hops());
+    let beyond_depth = impact::beyond_depth(&composed, &seeds, dir, depth.max_hops());
 
     let has_construction_findings =
         !rules::check::apply_policy(build_findings.clone(), config).is_empty();
@@ -2001,6 +2002,7 @@ fn run_impact(
             let output = serde_json::to_value(policy::ImpactResult {
                 seeds: &seeds,
                 total: impacted.len(),
+                beyond_depth,
                 impacted: &impacted,
                 diagnostics: &diagnostics,
             })?;
@@ -2038,8 +2040,8 @@ fn run_impact(
                 // `src.md ← doc.md:3` when the file linking it is the one nearer
                 // the seeds. The suffix describes the impacted node, and names a
                 // seed as a path the caller passed so its row is not read as a
-                // dependency of the other seeds. Ranking metrics stay in JSON;
-                // rows already come in rank order. Fragments the links carry
+                // dependency of the other seeds. Rows come in review-priority
+                // order; the metrics behind it are not reported. Fragments the links carry
                 // follow in brackets; a spelling that differs only by relative
                 // path is left to JSON, since nearly every link from a
                 // subdirectory would carry one.
@@ -2070,6 +2072,15 @@ fn run_impact(
                         };
                         writeln!(text, "{row} (depth {}{seed})", i.depth)?;
                     }
+                }
+                // Said only when there is something past the bound, so a list
+                // with nothing beyond it reads as complete because it is.
+                if let Some(max) = depth.max_hops().filter(|_| beyond_depth > 0) {
+                    let nodes = if beyond_depth == 1 { "node" } else { "nodes" };
+                    writeln!(
+                        text,
+                        "{beyond_depth} more {nodes} beyond --depth {max}; widen with --depth all"
+                    )?;
                 }
             }
             if has_construction_findings {
