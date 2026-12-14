@@ -1931,8 +1931,8 @@ fn glob_match_keys(composed: &drft::model::Graph, pattern: &str) -> Result<Vec<S
         .collect())
 }
 
-/// List nodes that transitively depend on `paths` (a structural query; `paths`
-/// is required by the CLI).
+/// List the nodes reached from `paths` in `direction` (a structural query;
+/// `paths` is required by the CLI).
 fn run_impact(
     context: &mut RunContext<'_>,
     format: OutputFormat,

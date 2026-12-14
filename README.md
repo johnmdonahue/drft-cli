@@ -48,17 +48,17 @@ All rules default to `warn`. Override to `error` for CI enforcement or `off` to 
 
 ## Commands
 
-| Command                      | What it does                                                   |
-| ---------------------------- | -------------------------------------------------------------- |
-| `drft init`                  | Create a default `.drft/config.toml`                           |
-| `drft guide`                 | Describe the installed binary's workflow and command contracts |
-| `drft config --show-ignores` | Inspect the filesystem ignore sources                          |
-| `drft graph`                 | Render the composed graph as text or JGF (`--raw` for the set) |
-| `drft nodes`                 | Project node metadata by path, subtree, or glob                |
-| `drft edges`                 | Project edges (matched on source) by path, subtree, or glob    |
-| `drft impact`                | Show what depends on given files, sorted by review priority    |
-| `drft check`                 | Compare the graph against the lockfile for drift               |
-| `drft lock`                  | Snapshot hashes to `.drft/lock.toml` for staleness tracking    |
+| Command                      | What it does                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `drft init`                  | Create a default `.drft/config.toml`                                                                            |
+| `drft guide`                 | Describe the installed binary's workflow and command contracts                                                  |
+| `drft config --show-ignores` | Inspect the filesystem ignore sources                                                                           |
+| `drft graph`                 | Render the composed graph as text or JGF (`--raw` for the set)                                                  |
+| `drft nodes`                 | Project node metadata by path, subtree, or glob                                                                 |
+| `drft edges`                 | Project edges (matched on source) by path, subtree, or glob                                                     |
+| `drft impact`                | Show what depends on given files, or with `--direction outbound` what they depend on, sorted by review priority |
+| `drft check`                 | Compare the graph against the lockfile for drift                                                                |
+| `drft lock`                  | Snapshot hashes to `.drft/lock.toml` for staleness tracking                                                     |
 
 `drft lock src/lib.rs docs/guide.md` locks those nodes and their outbound edges, merging into the existing lockfile. A lock asserts the locked state was reviewed, so scope it to what you actually read: a bulk lock also clears staleness you never looked at, including someone else's unfinished work. Paths all resolve before anything is written, so a typo fails the command rather than leaving a partial lock behind. The command reports what it wrote — `locked 2 nodes` and the names — so a lock that covered nothing is distinguishable from one that covered the files you meant.
 
@@ -96,7 +96,7 @@ See the [configuration reference](docs/config.md) for all options.
 drft grounds an agent in a codebase's structure without making it open every file. The read verbs project what the graph already knows:
 
 - `drft nodes <path>` returns a file's metadata — its frontmatter fields (say, `purpose` or `sources`) plus its `fs` type and hash — so an agent learns what a file is _for_ without reading it.
-- `drft edges <path>` returns what a file links to; `drft impact <path>` returns what depends on it, sorted by review priority.
+- `drft edges <path>` returns what a file links to; `drft impact <path>` returns what depends on it, or with `--direction outbound` what it depends on, sorted by review priority.
 - `drft graph` renders the whole composed graph as compact text, so a model reads the structure in one call without parsing JSON.
 
 Use `--format json` for structured results — `drft impact` carries an actionable `fix` on each entry, naming the review the change asks for — and a `hints` channel carrying advisories about the run itself — a selector that matched nothing, a projection large enough to crowd the context it was meant to ground. See [Reading the graph](docs/reading.md) for the selector grammar, the `--namespace` / `--field` filters, and the hint set.
