@@ -1283,7 +1283,7 @@ fn a_markdown_link_value_is_diagnosed_rather_than_unwrapped() {
 
 /// `drft impact` renders a record per line, and both ends of it come from the
 /// graph. Escaping one and not the other split a record across two lines, the
-/// first carrying no `(depth …, radius …)` suffix — the failure the escaping
+/// first carrying no `(depth …)` suffix — the failure the escaping
 /// exists to prevent, reached through a declared frontmatter value.
 #[test]
 fn an_impact_record_carrying_a_newline_stays_on_one_line() {
@@ -1313,10 +1313,7 @@ fn an_impact_record_carrying_a_newline_stays_on_one_line() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<_> = stdout.lines().collect();
     assert_eq!(lines.len(), 2, "one traversal and one diagnostic: {stdout}");
-    assert_eq!(
-        lines[0],
-        "first line\\nsecond line ← doc.md:3 (depth 1, radius 1)"
-    );
+    assert_eq!(lines[0], "first line\\nsecond line ← doc.md:3 (depth 1)");
     assert_eq!(
         lines[1],
         "warn[unresolved-edge]: doc.md:3 → first line\\nsecond line (no defining node)"

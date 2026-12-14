@@ -1240,6 +1240,102 @@ fn impact_seeds(
     Ok(seeds)
 }
 
+/// Name each seed no configured graph parses whose result may be missing links,
+/// so a short or empty list is not read as complete. Walking inbound, those are
+/// links written in the other files no graph parses, other seeds included, since
+/// passing a file does not make drft read it; with no such file, inbound stays
+/// quiet. Walking outbound, they are the links written in the seed itself, when
+/// it is in the graph. Walking both ways, either applies. A parsed seed stays
+/// quiet: its dependents are usually files of its own kind, which a graph reads.
+fn hint_unparsed_seeds(
+    composed: &drft::model::Graph,
+    config: &Config,
+    seeds: &[String],
+    direction: impact::Direction,
+    hints: &mut Hints,
+) -> Result<()> {
+    let globs = config
+        .graphs
+        .values()
+        .map(|graph| config::compile_globs(&graph.files))
+        .collect::<Result<Vec<_>>>()?;
+    let parsed = |path: &str| {
+        globs
+            .iter()
+            .any(|files| files.as_ref().is_none_or(|set| set.is_match(path)))
+    };
+    // A deleted seed has no node and is judged by its path; a directory or a
+    // symlink is never a file a graph would read.
+    let unparsed_seeds: Vec<&String> = seeds
+        .iter()
+        .filter(|seed| {
+            composed
+                .nodes
+                .get(seed.as_str())
+                .is_none_or(|node| node.fs_type() == Some("file"))
+                && !parsed(seed)
+        })
+        .collect();
+    if unparsed_seeds.is_empty() {
+        return Ok(());
+    }
+    let unparsed: Vec<&String> = composed
+        .nodes
+        .iter()
+        .filter(|(path, node)| node.fs_type() == Some("file") && !parsed(path))
+        .map(|(path, _)| path)
+        .collect();
+    let inbound = direction != impact::Direction::Outbound;
+    let outbound = direction != impact::Direction::Inbound;
+    // Name the first few, so a small set needs no second command to find; a
+    // large one is searched as a tree anyway.
+    const NAMED: usize = 5;
+    const SEARCH_OTHERS: &str = "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match";
+    const READ_SEED: &str = "read this file for its references directly; drft sees links only in files a graph's `files` globs match";
+    const READ_AND_SEARCH: &str = "read this file for its own references, and search the others for references to it, for example with grep; drft sees links only in files a graph's `files` globs match";
+    // One hint per seed, so each carries its path as the locus. Each carries its
+    // own advice too, because the advice names that seed.
+    for seed in unparsed_seeds {
+        let others: Vec<&str> = unparsed
+            .iter()
+            .filter(|path| **path != seed)
+            .map(|path| path.as_str())
+            .collect();
+        let own_links = outbound && composed.nodes.contains_key(seed.as_str());
+        let (message, next) = if inbound && !others.is_empty() {
+            let count = others.len();
+            let files = if count == 1 { "file" } else { "files" };
+            let mut names = others[..count.min(NAMED)].join(", ");
+            if count > NAMED {
+                write!(names, ", and {} more", count - NAMED)?;
+            }
+            (
+                format!(
+                    "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
+                ),
+                if own_links {
+                    READ_AND_SEARCH
+                } else {
+                    SEARCH_OTHERS
+                },
+            )
+        } else if own_links {
+            (
+                "no configured graph parses this file, so links written in it cannot appear in this result".to_string(),
+                READ_SEED,
+            )
+        } else {
+            continue;
+        };
+        hints.push(
+            Hint::new("unparsed-seed", message)
+                .at(seed.as_str())
+                .with_next(next),
+        );
+    }
+    Ok(())
+}
+
 /// Resolve a lock path to a node key present in the graph or, when its file is
 /// gone, in the existing lockfile. A live node re-snapshots; a key that survives
 /// only in the lock is a deletion under review, and naming it drops the entry.
@@ -1863,6 +1959,7 @@ fn run_impact(
         Direction::Outbound => impact::Direction::Outbound,
         Direction::Both => impact::Direction::Both,
     };
+    hint_unparsed_seeds(&composed, config, &seeds, dir, hints)?;
     let impacted = impact::compute(&composed, &seeds, dir, depth.max_hops());
 
     let has_construction_findings =
@@ -1939,12 +2036,15 @@ fn run_impact(
                 // always comes first, so a row reads the same in any direction:
                 // `doc.md:3 → src.md` when the impacted file holds the link,
                 // `src.md ← doc.md:3` when the file linking it is the one nearer
-                // the seeds. The suffix describes the impacted node. Fragments
-                // the links carry follow in brackets; a spelling that differs
-                // only by relative path is left to JSON, since nearly every link
-                // from a subdirectory would carry one.
+                // the seeds. The suffix describes the impacted node, and names a
+                // seed as a path the caller passed so its row is not read as a
+                // dependency of the other seeds. Ranking metrics stay in JSON;
+                // rows already come in rank order. Fragments the links carry
+                // follow in brackets; a spelling that differs only by relative
+                // path is left to JSON, since nearly every link from a
+                // subdirectory would carry one.
                 for i in &impacted {
-                    let seed = if i.seed { ", seed" } else { "" };
+                    let seed = if i.seed { ", also passed in" } else { "" };
                     for edge in &i.edges {
                         let source = format!(
                             "{}{}",
@@ -1968,11 +2068,7 @@ fn run_impact(
                         } else {
                             format!("{target} ← {source}{written}")
                         };
-                        writeln!(
-                            text,
-                            "{row} (depth {}, radius {}{seed})",
-                            i.depth, i.impact_radius
-                        )?;
+                        writeln!(text, "{row} (depth {}{seed})", i.depth)?;
                     }
                 }
             }

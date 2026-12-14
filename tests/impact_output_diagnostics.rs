@@ -120,7 +120,21 @@ fn construction_scope_covers_disconnected_and_metadata_only_graphs_in_every_dire
             assert_eq!(result["diagnostics"].as_array().unwrap().len(), 2);
             assert_eq!(result["diagnostics"][0]["_graphs"], json!(["@metadata"]));
             assert_eq!(result["diagnostics"][1]["_graphs"], json!(["@other"]));
-            assert_eq!(result["hints"], json!([]));
+            // No graph's `files` matches `target.md`, so walking outbound its own
+            // links cannot appear. Every other file matches a graph's `files`, so
+            // inbound is quiet.
+            let hints: Vec<&str> = result["hints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap())
+                .collect();
+            let expected: &[&str] = if direction == "inbound" {
+                &[]
+            } else {
+                &["unparsed-seed"]
+            };
+            assert_eq!(hints, expected, "{direction}");
             let output = run(
                 &dir,
                 &[

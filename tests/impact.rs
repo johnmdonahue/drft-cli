@@ -37,7 +37,7 @@ fn impact_shows_transitive_dependents() {
 fn impact_defaults_to_one_hop() {
     // The question asked at an edit is "what names this file directly" — each hit
     // a promise someone wrote down. `index.md` sits a hop further back and is
-    // reported only by its radius, not enumerated.
+    // reported only by its JSON radius, not enumerated.
     let dir = TempDir::new().unwrap();
     fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
     fs::write(dir.path().join("index.md"), "[setup](setup.md)").unwrap();
@@ -58,9 +58,10 @@ fn impact_defaults_to_one_hop() {
         !stdout.contains("index.md"),
         "depth-2 node should not be enumerated by default, got: {stdout}"
     );
-    // The wider set is still signalled rather than hidden.
-    assert!(stdout.contains("radius"), "got: {stdout}");
     assert!(output.status.success());
+    // The wider set is still signalled rather than hidden.
+    let v = impact_json(dir.path(), &["config.md"]);
+    assert_eq!(entry(&v, "setup.md")["impact_radius"], 1, "{v}");
 }
 
 #[test]
@@ -464,7 +465,7 @@ fn a_deleted_path_seeds_the_files_still_linking_it() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("other.md:3 → gone.md (depth 1, radius 0)"),
+        stdout.contains("other.md:3 → gone.md (depth 1)\n"),
         "{stdout}"
     );
     assert!(
@@ -558,12 +559,12 @@ fn text_rows_lead_with_the_impacted_node() {
     };
     let inbound = run(&["a.md"]);
     assert!(
-        inbound.contains("doc.md:5 → a.md [#usage] (depth 1, radius 1)"),
+        inbound.contains("doc.md:5 → a.md [#usage] (depth 1)\n"),
         "{inbound}"
     );
     let outbound = run(&["doc.md", "--direction", "outbound"]);
     assert!(
-        outbound.contains("a.md ← doc.md:5 [#usage] (depth 1, radius 2)"),
+        outbound.contains("a.md ← doc.md:5 [#usage] (depth 1)\n"),
         "{outbound}"
     );
     // A fragment-shaped frontmatter value is a whole target, not a fragment.
@@ -581,13 +582,161 @@ fn text_rows_lead_with_the_impacted_node() {
     assert!(hash.contains("#overview ← note.md:2 (depth 1"), "{hash}");
     let both = run(&["doc.md", "src.md", "--direction", "both"]);
     assert!(
-        both.contains("doc.md:3 → src.md (depth 1, radius 1, seed)"),
+        both.contains("doc.md:3 → src.md (depth 1, also passed in)\n"),
         "{both}"
     );
     assert!(
-        both.contains("src.md ← doc.md:3 (depth 1, radius 2, seed)"),
+        both.contains("src.md ← doc.md:3 (depth 1, also passed in)\n"),
         "{both}"
     );
+}
+
+/// A seed no graph parses, beside other files no graph parses, is named: links in
+/// those files cannot appear, so the result is not complete. One hint per such
+/// seed, a deleted one included, each with its advice.
+#[test]
+fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
+    let dir = working_set();
+    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+    fs::write(dir.path().join("main.rs"), "fn main() { lib::f() }\n").unwrap();
+    fs::write(dir.path().join("util.rs"), "\n").unwrap();
+    fs::write(dir.path().join("doc.md"), "[lib](lib.rs) [old](old.rs)\n").unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/note.md"), "[lib](../lib.rs)\n").unwrap();
+    let output = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap()])
+        .args(["impact", "lib.rs", "old.rs", "src.md", "sub"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "hint[unparsed-seed]: lib.rs (no configured graph parses this file or 2 other files in the graph (main.rs, util.rs), so"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("hint[unparsed-seed]: old.rs ("), "{stderr}");
+    assert!(!stderr.contains("unparsed-seed]: src.md"), "{stderr}");
+    // A directory is never a file a graph would read.
+    assert!(!stderr.contains("unparsed-seed]: sub"), "{stderr}");
+    assert_eq!(
+        stderr.matches("next: search those files").count(),
+        2,
+        "{stderr}"
+    );
+    let v = impact_json(dir.path(), &["lib.rs"]);
+    assert_eq!(v["hints"][0]["name"], "unparsed-seed", "{v}");
+    assert_eq!(v["hints"][0]["locus"], "lib.rs", "{v}");
+    // A long list names the first few and counts the rest.
+    for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+        fs::write(dir.path().join(name), "\n").unwrap();
+    }
+    let v = impact_json(dir.path(), &["lib.rs"]);
+    let message = v["hints"][0]["message"].as_str().unwrap();
+    assert!(
+        message
+            .contains("6 other files in the graph (a.rs, b.rs, c.rs, d.rs, main.rs, and 1 more)"),
+        "{message}"
+    );
+}
+
+/// Passing a file does not make drft read it, so another unparsed seed is still a
+/// file whose links cannot appear, and each names the other. Walking outbound, an
+/// unparsed seed's own links are what is missing, whatever else is parsed.
+#[test]
+fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
+    let dir = working_set();
+    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+    fs::write(dir.path().join("main.rs"), "fn main() { lib::f() }\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = drft_bin()
+            .args(["-C", dir.path().to_str().unwrap(), "impact"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let both = run(&["lib.rs", "main.rs"]);
+    assert!(
+        both.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file or 1 other file in the graph (main.rs), so"),
+        "{both}"
+    );
+    assert!(
+        both.contains("hint[unparsed-seed]: main.rs (no configured graph parses this file or 1 other file in the graph (lib.rs), so"),
+        "{both}"
+    );
+    // Outbound, the other unparsed files hold no link the walk would follow.
+    let beside = run(&["lib.rs", "--direction", "outbound"]);
+    assert!(
+        beside.contains("links written in it cannot appear"),
+        "{beside}"
+    );
+    assert!(!beside.contains("(main.rs)"), "{beside}");
+    // Both ways, neither the seed's own links nor the others' can appear, and the
+    // advice names each seed, so every hint carries it.
+    let either = run(&["lib.rs", "main.rs", "--direction", "both"]);
+    assert!(
+        either.contains("1 other file in the graph (main.rs)"),
+        "{either}"
+    );
+    assert_eq!(
+        either
+            .matches("next: read this file for its own references, and search the others")
+            .count(),
+        2,
+        "{either}"
+    );
+    fs::remove_file(dir.path().join("main.rs")).unwrap();
+    let outbound = run(&["lib.rs", "--direction", "outbound"]);
+    assert!(
+        outbound.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file, so links written in it cannot appear"),
+        "{outbound}"
+    );
+    assert!(
+        outbound.contains("next: read this file for its references"),
+        "{outbound}"
+    );
+    let inbound = run(&["lib.rs"]);
+    assert!(!inbound.contains("unparsed-seed"), "{inbound}");
+    // A deleted seed has no links of its own left to miss.
+    fs::write(dir.path().join("doc.md"), "[old](old.rs)\n").unwrap();
+    let deleted = run(&["old.rs", "--direction", "outbound"]);
+    assert!(!deleted.contains("unparsed-seed"), "{deleted}");
+}
+
+/// Walking inbound, the hint stays quiet for a parsed seed, and for an unparsed
+/// seed when every other file in the graph is parsed, since nothing unseen
+/// remains to link it.
+#[test]
+fn the_unparsed_seed_hint_is_quiet_when_nothing_is_unseen() {
+    let dir = working_set();
+    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+    fs::write(dir.path().join("doc.md"), "[lib](lib.rs)\n").unwrap();
+    // A directory no glob matches holds no links, so it is not unseen.
+    fs::create_dir(dir.path().join("notes")).unwrap();
+    fs::write(dir.path().join("notes/n.md"), "# N\n").unwrap();
+    let run = |seed: &str| {
+        let output = drft_bin()
+            .args(["-C", dir.path().to_str().unwrap(), "impact", seed])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let alone = run("lib.rs");
+    assert!(!alone.contains("unparsed-seed"), "{alone}");
+    fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+    let parsed = run("src.md");
+    assert!(!parsed.contains("unparsed-seed"), "{parsed}");
+    fs::write(
+        common::config_path(dir.path()),
+        "[graphs.markdown]\nparser = \"markdown\"\nfiles = [\"**/*\"]\n",
+    )
+    .unwrap();
+    let every_file = run("lib.rs");
+    assert!(!every_file.contains("unparsed-seed"), "{every_file}");
 }
 
 /// An empty list reads as no dependents, which is also what a failed upstream

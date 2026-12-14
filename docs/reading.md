@@ -28,7 +28,15 @@ These are projections, not traversals. `drft impact` walks the graph transitivel
 
 A seed is a node, or a path that current edges still target, such as a deleted file: the files still linking it are its dependents. A path that is neither exits 2, with a suggestion when one matches. Pass `-` to read seed paths from stdin, one per line or NUL-separated, resolved against the start directory as arguments are. Each listed path that is not a seed is skipped and named in an `unmatched-stdin-path` hint, because such lists usually come from another tool and name files outside the graph. An empty list raises `no-stdin-paths`. With Git, `git diff --no-renames --name-only --relative -z <rev>` lists the paths relative to the start directory, NUL-separated so no name is quoted, and with both names of a rename, since files still linking the old name are its dependents. `--config -` and `impact -` cannot share stdin, so that combination exits 2.
 
-Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node linking two seeds therefore names both. A seed that links another seed is reported too, at depth 1 and marked `seed`, because a caller that changed both still has to check one against the other. Each edge lists its links: the line in the source file and the destination as its parser read it, before path resolution, fragment included. An edge no parser located, such as a symlink's, lists none.
+Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node linking two seeds therefore names both. A seed that links another seed is reported too, at depth 1 and marked as a seed, because a caller that changed both still has to check one against the other. Each edge lists its links: the line in the source file and the destination as its parser read it, before path resolution, fragment included. An edge no parser located, such as a symlink's, lists none.
+
+Impact cannot see links written in a file no configured graph's `files` globs match, such as a source file in a graph of markdown, whether or not you pass it as a seed. When a seed matches no graph's globs, an `unparsed-seed` hint says which links may be missing from the result:
+
+- Walking inbound, the hint names the other such files in the graph, other seeds included, the first few by name and the rest by count. Search them directly. With no other such file, inbound raises nothing.
+- Walking outbound, the missing links are the ones written in the seed itself, so read it. A seed that is not in the graph, such as a deleted or ignored file, raises nothing here.
+- Walking both ways, the hint gives whichever of those applies, or both.
+
+A seed that matches a graph's globs raises no such hint.
 
 Impact carries diagnostics that qualify the answer:
 
@@ -38,7 +46,7 @@ Impact carries diagnostics that qualify the answer:
 
 Configured severities and subject ignores apply as they do in `check`. Impact omits `stale-node`, `stale-edge`, `new-edge`, `detached-node`, `unlocked-node`, and `no-baseline`. A missing or empty baseline is quiet; an unparseable baseline carries the `unparseable-lock` hint. Impact reads the lockfile without updating it.
 
-JSON returns `{seeds, total, impacted, diagnostics, hints}`, with `diagnostics` always present and `total` counting impacted nodes only. Each `impacted` entry is `{node, depth, seed, impact_radius, betweenness, edges, fix}`, and each edge is `{source, target, links}` with links `{line?, written}`. Text prints one line per edge, impacted node first: `source:lines → target` when the impacted node holds the link, `target ← source:lines` when it is linked, then `(depth d, radius r)` for the impacted node, adding `seed` for a seed. Fragments the edge's links carry follow it in brackets, such as `[#install]`; JSON carries each link's full spelling. Text appends ordinary findings after the traversal. When diagnostics accompany an empty traversal, its message says `in the current graph`. Displayed construction findings also add `graph read has diagnostics; dependency coverage may be incomplete`.
+JSON returns `{seeds, total, impacted, diagnostics, hints}`, with `diagnostics` always present and `total` counting impacted nodes only. Each `impacted` entry is `{node, depth, seed, impact_radius, betweenness, edges, fix}`, and each edge is `{source, target, links}` with links `{line?, written}`. Text prints one line per edge, impacted node first: `source:lines → target` when the impacted node holds the link, `target ← source:lines` when it is linked, then `(depth d)` for the impacted node, adding `also passed in` when it is a seed. Fragments the edge's links carry follow it in brackets, such as `[#install]`; JSON carries each link's full spelling. Text appends ordinary findings after the traversal. When diagnostics accompany an empty traversal, its message says `in the current graph`. Displayed construction findings also add `graph read has diagnostics; dependency coverage may be incomplete`.
 
 A completed impact read exits 0 even when a diagnostic has severity `error`. Read the diagnostics before acting on the impacted set. Use `check` when errors must gate a caller; it exits 1 for findings configured as errors.
 
@@ -173,6 +181,7 @@ Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusi
 | `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read               |
 | `unmatched-stdin-path`      | `impact -` read a path that is neither a node nor linked, and skipped it                                |
 | `no-stdin-paths`            | `impact -` read an empty list, which reads the same as a list with no dependents                        |
+| `unparsed-seed`             | An `impact` seed matches no configured graph's `files`, so links that touch it may be missing           |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.
 
