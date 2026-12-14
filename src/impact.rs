@@ -6,9 +6,10 @@
 //! betweenness, and only orders the list — there is no separate analyses layer.
 //!
 //! A seed is a node or a path that current edges still point at, such as a
-//! deleted file: the files linking it are its dependents. A seed linked from
-//! another seed is reported too, because a caller that changed both still has to
-//! check one against the other.
+//! deleted file: the files linking it are its dependents. A seed one hop from
+//! another seed in the walked direction is reported too, because a caller that
+//! changed both still has to check one against the other: inbound, a seed linking
+//! another seed; outbound, a seed another seed links.
 //!
 //! Traversal is cycle-safe (a distance map), so a dependency cycle resolves
 //! without looping.
@@ -606,6 +607,29 @@ mod tests {
             !impacted.iter().any(|i| i.node == "src.md"),
             "src.md links no seed, so it is not a dependent"
         );
+    }
+
+    #[test]
+    fn the_seed_reported_for_a_seed_pair_follows_the_direction() {
+        // doc links src, and both are seeds. Each direction reports the seed the
+        // other one reaches in one hop: inbound the linking file, outbound the
+        // linked one, both ways each of them.
+        let graph = graph_from(&[("doc.md", "src.md")]);
+        let seeds = ["src.md".to_string(), "doc.md".to_string()];
+        for (label, direction, expected) in [
+            ("inbound", Direction::Inbound, vec!["doc.md"]),
+            ("outbound", Direction::Outbound, vec!["src.md"]),
+            ("both", Direction::Both, vec!["doc.md", "src.md"]),
+        ] {
+            let impacted = compute(&graph, &seeds, direction, None);
+            let mut nodes = impacted_nodes(&impacted);
+            nodes.sort_unstable();
+            assert_eq!(nodes, expected, "{label}");
+            for item in &impacted {
+                assert!(item.seed && item.depth == 1, "{label}: {item:?}");
+                assert_eq!(targets(item), vec!["src.md"], "{label}");
+            }
+        }
     }
 
     #[test]
