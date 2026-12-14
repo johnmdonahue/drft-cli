@@ -1315,7 +1315,7 @@ fn an_impact_record_carrying_a_newline_stays_on_one_line() {
     assert_eq!(lines.len(), 2, "one traversal and one diagnostic: {stdout}");
     assert_eq!(
         lines[0],
-        "doc.md:3 → first line\\nsecond line (depth 1, radius 1)"
+        "first line\\nsecond line ← doc.md:3 (depth 1, radius 1)"
     );
     assert_eq!(
         lines[1],
@@ -1363,12 +1363,12 @@ fn an_impact_record_escapes_both_of_its_ends() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
         assert!(
-            line.contains(" → ") && line.contains("(depth "),
+            line.contains(" ← ") && line.contains("(depth "),
             "every record carries its whole suffix: {line:?}"
         );
     }
     assert!(
-        stdout.contains("we\\nird.md:1 → target.md (depth 2"),
+        stdout.contains("target.md ← we\\nird.md:1 (depth 2"),
         "the source is escaped, not emitted raw: {stdout}"
     );
 }

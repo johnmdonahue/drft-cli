@@ -402,6 +402,15 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
             Commands::Lock { .. } => anyhow::bail!(
                 "`drft lock` writes .drft/lock.toml, and a run with --config keeps no baseline; lock from a project with .drft/config.toml, without --config"
             ),
+            // One stream cannot carry both the configuration and the seeds.
+            Commands::Impact { ref paths, .. }
+                if cli.config.as_deref() == Some(Path::new("-"))
+                    && paths.iter().any(|p| p == "-") =>
+            {
+                anyhow::bail!(
+                    "`--config -` and `impact -` both read stdin; name the configuration as a file, or pass the seeds as arguments"
+                )
+            }
             _ => {}
         }
     }
@@ -1179,10 +1188,18 @@ fn impact_seeds(
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .context("failed to read paths from stdin")?;
-        let separator = if input.contains(&0) { b'\0' } else { b'\n' };
+        // A filename cannot hold NUL, so NUL-separated input is unambiguous and
+        // taken verbatim. Line-separated input drops a CR before each newline.
+        let nul = input.contains(&0);
         let listed: Vec<String> = input
-            .split(|byte| *byte == separator)
-            .map(|entry| entry.strip_suffix(b"\r").unwrap_or(entry))
+            .split(|byte| *byte == if nul { b'\0' } else { b'\n' })
+            .map(|entry| {
+                if nul {
+                    entry
+                } else {
+                    entry.strip_suffix(b"\r").unwrap_or(entry)
+                }
+            })
             .filter(|entry| !entry.is_empty())
             .map(|entry| String::from_utf8_lossy(entry).into_owned())
             .collect();
@@ -1190,34 +1207,28 @@ fn impact_seeds(
             hints.push(
                 Hint::new(
                     "no-stdin-paths",
-                    "`-` was given, but stdin supplied no paths",
+                    "stdin supplied no paths, so it contributed no seeds",
                 )
-                .with_next("an empty list reads as no dependents; check the command producing it"),
+                .with_next(
+                    "check the command producing the list; its failure reads the same as an empty change",
+                ),
             );
         }
-        let mut unmatched = Vec::new();
+        // One hint per skipped path, with the path as its locus, so a reader can
+        // act on each without parsing a joined list.
         for entry in listed {
             match seed_key(&entry) {
                 Some(key) if !seeds.contains(&key) => seeds.push(key),
                 Some(_) => {}
-                None => unmatched.push(entry),
+                None => hints.push(
+                    Hint::new(
+                        "unmatched-stdin-path",
+                        "read from stdin, but not in the graph and no file links it; skipped",
+                    )
+                    .at(entry)
+                    .with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --no-renames --name-only --relative -z <rev>`)"),
+                ),
             }
-        }
-        if !unmatched.is_empty() {
-            hints.push(
-                Hint::new(
-                    "unmatched-stdin-paths",
-                    format!(
-                        "{} {} from stdin {} not in the graph and no file links {}: {}",
-                        unmatched.len(),
-                        if unmatched.len() == 1 { "path" } else { "paths" },
-                        if unmatched.len() == 1 { "is" } else { "are" },
-                        if unmatched.len() == 1 { "it" } else { "them" },
-                        unmatched.join(", ")
-                    ),
-                )
-                .with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --name-only --relative`)"),
-            );
         }
     }
     Ok(seeds)
@@ -1918,19 +1929,45 @@ fn run_impact(
                 };
                 writeln!(text, "{empty}{qualifier}")?;
             } else {
-                // One relationship per line, grouped under its impacted node in
-                // review order. The suffix describes the impacted node.
+                // One relationship per line, in review order. The impacted node
+                // always comes first, so a row reads the same in any direction:
+                // `doc.md:3 → src.md` when the impacted file holds the link,
+                // `src.md ← doc.md:3` when the file linking it is the one nearer
+                // the seeds. The suffix describes the impacted node. Fragments
+                // the links carry follow in brackets; a spelling that differs
+                // only by relative path is left to JSON, since nearly every link
+                // from a subdirectory would carry one.
                 for i in &impacted {
                     let seed = if i.seed { ", seed" } else { "" };
                     for edge in &i.edges {
+                        let source = format!(
+                            "{}{}",
+                            drft::util::one_line(&edge.source),
+                            impact::lines_suffix(&edge.lines())
+                        );
+                        let target = drft::util::one_line(&edge.target);
+                        let mut fragments: Vec<&str> = Vec::new();
+                        for link in &edge.links {
+                            if let Some(at) = link.written.find('#')
+                                && !fragments.contains(&&link.written[at..])
+                            {
+                                fragments.push(&link.written[at..]);
+                            }
+                        }
+                        let written = if fragments.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", drft::util::one_line(&fragments.join(", ")))
+                        };
+                        let row = if edge.source == i.node {
+                            format!("{source} → {target}{written}")
+                        } else {
+                            format!("{target} ← {source}{written}")
+                        };
                         writeln!(
                             text,
-                            "{}{} → {} (depth {}, radius {}{seed})",
-                            drft::util::one_line(&edge.source),
-                            impact::lines_suffix(&edge.lines()),
-                            drft::util::one_line(&edge.target),
-                            i.depth,
-                            i.impact_radius
+                            "{row} (depth {}, radius {}{seed})",
+                            i.depth, i.impact_radius
                         )?;
                     }
                 }

@@ -498,10 +498,18 @@ fn stdin_paths_compose_and_unmatched_ones_are_hinted() {
         assert!(stdout.contains("doc.md:3 → src.md"), "{stdout}");
         assert!(stdout.contains("my notes.md:1 → src.md"), "{stdout}");
         assert!(
-            stderr.contains("hint[unmatched-stdin-paths]") && stderr.contains("not/here.md"),
+            stderr.contains("hint[unmatched-stdin-path]: not/here.md"),
             "{stderr}"
         );
     }
+    // NUL-separated input is taken verbatim: a trailing CR is part of the name.
+    let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"src.md\r\0");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("no dependents found"), "{stdout}");
+    assert!(
+        stderr.contains("hint[unmatched-stdin-path]: src.md\\r"),
+        "{stderr}"
+    );
     let (code, _, stderr) =
         impact_with_stdin(dir.path(), &["impact", "-", "not/here.md"], b"src.md\n");
     assert_eq!(
@@ -514,8 +522,56 @@ fn stdin_paths_compose_and_unmatched_ones_are_hinted() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.contains("no dependents found"), "{stdout}");
     assert!(
-        !stderr.contains("unmatched-stdin-paths"),
+        !stderr.contains("unmatched-stdin-path"),
         "a path with a space matches: {stderr}"
+    );
+}
+
+/// The configuration and the seeds cannot share one stdin stream.
+#[test]
+fn stdin_config_and_stdin_seeds_are_refused_together() {
+    let dir = working_set();
+    let (code, _, stderr) = impact_with_stdin(
+        dir.path(),
+        &["--config", "-", "impact", "-"],
+        b"[graphs.markdown]\nparser = \"markdown\"\nfiles = [\"**/*.md\"]\n",
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("both read stdin"), "{stderr}");
+}
+
+/// Text names the impacted node first in every direction, and a link's fragment
+/// follows in brackets.
+#[test]
+fn text_rows_lead_with_the_impacted_node() {
+    let dir = working_set();
+    let run = |args: &[&str]| {
+        let output = drft_bin()
+            .args(["-C", dir.path().to_str().unwrap(), "impact"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let inbound = run(&["a.md"]);
+    assert!(
+        inbound.contains("doc.md:5 → a.md [#usage] (depth 1, radius 1)"),
+        "{inbound}"
+    );
+    let outbound = run(&["doc.md", "--direction", "outbound"]);
+    assert!(
+        outbound.contains("a.md ← doc.md:5 [#usage] (depth 1, radius 2)"),
+        "{outbound}"
+    );
+    let both = run(&["doc.md", "src.md", "--direction", "both"]);
+    assert!(
+        both.contains("doc.md:3 → src.md (depth 1, radius 1, seed)"),
+        "{both}"
+    );
+    assert!(
+        both.contains("src.md ← doc.md:3 (depth 1, radius 2, seed)"),
+        "{both}"
     );
 }
 
@@ -544,5 +600,5 @@ fn a_non_utf8_stdin_path_matches_its_node() {
     assert!(stdout.contains("bad\u{FFFD}.md:1 → src.md"), "{stdout}");
     let (code, _, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"bad\xff.md\n");
     assert_eq!(code, Some(0));
-    assert!(!stderr.contains("unmatched-stdin-paths"), "{stderr}");
+    assert!(!stderr.contains("unmatched-stdin-path"), "{stderr}");
 }

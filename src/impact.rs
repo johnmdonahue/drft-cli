@@ -52,15 +52,15 @@ pub struct ImpactEdge {
     pub links: Vec<ImpactLink>,
 }
 
-/// One link as the author wrote it, so a reader can find and judge it without
-/// opening the file.
+/// One link as its parser read it, so a reader can find and judge it without
+/// opening the file. An edge no parser located, such as a symlink's, has none.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct ImpactLink {
     /// The line in `source`, when the parser located one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
-    /// The destination as written, fragment included: `./setup.md#install`,
-    /// where the resolved target is `setup.md`.
+    /// The destination as the parser read it, before path resolution, fragment
+    /// included: `./setup.md#install`, where the resolved target is `setup.md`.
     pub written: String,
 }
 
@@ -195,6 +195,9 @@ pub fn compute(
     for (&node, &dist) in &distance {
         let seed = seed_set.contains(node);
         let depth = if seed { 1 } else { dist };
+        if max_depth.is_some_and(|max| depth > max) {
+            continue;
+        }
         let mut edges: Vec<ImpactEdge> = Vec::new();
         for (edge, other) in ends(node, false) {
             let nearer = if seed {
@@ -286,8 +289,11 @@ pub fn diagnostics(
 
     // Seeds have distance zero even when another seed can reach them. The
     // existing multi-source traversal supplies shortest distances for all others.
+    // The same seeds `compute` traverses: nodes, and paths current edges target.
+    let targets: HashSet<&str> = graph.edges.iter().map(|e| e.target.as_str()).collect();
     let frontier: HashSet<&str> = seeds
         .iter()
+        .filter(|seed| graph.nodes.contains_key(*seed) || targets.contains(seed.as_str()))
         .map(|seed| (seed.as_str(), 0))
         .chain(impacted.iter().map(|item| (item.node.as_str(), item.depth)))
         .filter(|(_, depth)| max_depth.is_none_or(|max| *depth < max))
@@ -528,6 +534,19 @@ mod tests {
         assert!(
             !impacted.iter().any(|i| i.node == "src.md"),
             "src.md links no seed, so it is not a dependent"
+        );
+    }
+
+    #[test]
+    fn a_zero_depth_bound_reports_no_seed_pairs() {
+        // The CLI refuses `--depth 0`, but the library takes `Some(0)` as "no
+        // hops", which a seed pair at depth 1 would exceed.
+        let graph = graph_from(&[("doc.md", "src.md")]);
+        let seeds = ["src.md".to_string(), "doc.md".to_string()];
+        assert!(compute(&graph, &seeds, Direction::Inbound, Some(0)).is_empty());
+        assert_eq!(
+            compute(&graph, &seeds, Direction::Inbound, Some(1)).len(),
+            1
         );
     }
 
