@@ -402,6 +402,15 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
             Commands::Lock { .. } => anyhow::bail!(
                 "`drft lock` writes .drft/lock.toml, and a run with --config keeps no baseline; lock from a project with .drft/config.toml, without --config"
             ),
+            // One stream cannot carry both the configuration and the seeds.
+            Commands::Impact { ref paths, .. }
+                if cli.config.as_deref() == Some(Path::new("-"))
+                    && paths.iter().any(|p| p == "-") =>
+            {
+                anyhow::bail!(
+                    "`--config -` and `impact -` both read stdin; name the configuration as a file, or pass the seeds as arguments"
+                )
+            }
             _ => {}
         }
     }
@@ -1135,19 +1144,100 @@ fn not_found_error<'a>(
     }
 }
 
-/// Resolve a user-supplied path to a node key in the composed graph.
-fn resolve_node(composed: &drft::model::Graph, graph_root: &Path, path: &str) -> Result<String> {
-    let exact = graph_key(graph_root, path);
-    if let Some(key) = &exact
-        && composed.nodes.contains_key(key)
-    {
-        return Ok(key.clone());
+/// Resolve `impact`'s seeds. A seed is a node, or a path that current edges still
+/// target, such as a deleted file whose dependents are what the caller needs.
+///
+/// An argument is held to the exact-path contract: anything else exits 2 with a
+/// suggestion, so a typo never reads as a file with no dependents. `-` reads
+/// paths from stdin instead, newline-separated or NUL-separated, resolved against
+/// the start directory as arguments are. Those lists come from other tools, such
+/// as a VCS diff, and routinely name paths outside the graph, so an unmatched one
+/// is skipped and reported in a hint rather than failing the run.
+fn impact_seeds(
+    composed: &drft::model::Graph,
+    graph_root: &Path,
+    paths: &[String],
+    hints: &mut Hints,
+) -> Result<Vec<String>> {
+    let targets: std::collections::HashSet<&str> =
+        composed.edges.iter().map(|e| e.target.as_str()).collect();
+    let seed_key = |path: &str| {
+        graph_key(graph_root, path)
+            .filter(|key| composed.nodes.contains_key(key) || targets.contains(key.as_str()))
+    };
+    let mut seeds: Vec<String> = Vec::new();
+    let mut read_stdin = false;
+    for path in paths {
+        if path != "-" {
+            let key = seed_key(path).ok_or_else(|| {
+                not_found_error(
+                    composed.nodes.keys(),
+                    path,
+                    graph_key(graph_root, path).as_deref(),
+                )
+            })?;
+            if !seeds.contains(&key) {
+                seeds.push(key);
+            }
+            continue;
+        }
+        if read_stdin {
+            continue;
+        }
+        read_stdin = true;
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
+            .context("failed to read paths from stdin")?;
+        // A filename cannot hold NUL, so NUL-separated input is unambiguous and
+        // taken verbatim. Line-separated input drops a CR before each newline.
+        let nul = input.contains(&0);
+        let listed: Vec<String> = input
+            .split(|byte| *byte == if nul { b'\0' } else { b'\n' })
+            .map(|entry| {
+                if nul {
+                    entry
+                } else {
+                    entry.strip_suffix(b"\r").unwrap_or(entry)
+                }
+            })
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect();
+        if listed.is_empty() {
+            hints.push(
+                Hint::new(
+                    "no-stdin-paths",
+                    "stdin supplied no paths, so it contributed no seeds",
+                )
+                .with_next(
+                    "check the command producing the list; its failure reads the same as an empty change",
+                ),
+            );
+        }
+        // One hint per skipped path, with the path as its locus, so a reader can
+        // act on each without parsing a joined list. The advice is shared, so
+        // only the first carries it.
+        let mut advised = false;
+        for entry in listed {
+            match seed_key(&entry) {
+                Some(key) if !seeds.contains(&key) => seeds.push(key),
+                Some(_) => {}
+                None => {
+                    let mut hint = Hint::new(
+                        "unmatched-stdin-path",
+                        "read from stdin, but not in the graph and no file links it; skipped",
+                    )
+                    .at(entry);
+                    if !advised {
+                        advised = true;
+                        hint = hint.with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --no-renames --name-only --relative -z <rev>`)");
+                    }
+                    hints.push(hint);
+                }
+            }
+        }
     }
-    Err(not_found_error(
-        composed.nodes.keys(),
-        path,
-        exact.as_deref(),
-    ))
+    Ok(seeds)
 }
 
 /// Resolve a lock path to a node key present in the graph or, when its file is
@@ -1766,10 +1856,7 @@ fn run_impact(
     let composed = compose::compose(&set);
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
 
-    let seeds: Vec<String> = paths
-        .iter()
-        .map(|p| resolve_node(&composed, graph_root, p))
-        .collect::<Result<_>>()?;
+    let seeds = impact_seeds(&composed, graph_root, paths, hints)?;
 
     let dir = match direction {
         Direction::Inbound => impact::Direction::Inbound,
@@ -1848,15 +1935,45 @@ fn run_impact(
                 };
                 writeln!(text, "{empty}{qualifier}")?;
             } else {
+                // One relationship per line, in review order. The impacted node
+                // always comes first, so a row reads the same in any direction:
+                // `doc.md:3 → src.md` when the impacted file holds the link,
+                // `src.md ← doc.md:3` when the file linking it is the one nearer
+                // the seeds. The suffix describes the impacted node. Fragments
+                // the links carry follow in brackets; a spelling that differs
+                // only by relative path is left to JSON, since nearly every link
+                // from a subdirectory would carry one.
                 for i in &impacted {
-                    writeln!(
-                        text,
-                        "{} (via {}, depth {}, radius {})",
-                        drft::util::one_line(&i.location()),
-                        drft::util::one_line(&i.via),
-                        i.depth,
-                        i.impact_radius
-                    )?;
+                    let seed = if i.seed { ", seed" } else { "" };
+                    for edge in &i.edges {
+                        let source = format!(
+                            "{}{}",
+                            drft::util::one_line(&edge.source),
+                            impact::lines_suffix(&edge.lines())
+                        );
+                        let target = drft::util::one_line(&edge.target);
+                        let mut fragments: Vec<&str> = Vec::new();
+                        for fragment in edge.links.iter().filter_map(|l| l.fragment.as_deref()) {
+                            if !fragments.contains(&fragment) {
+                                fragments.push(fragment);
+                            }
+                        }
+                        let written = if fragments.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", drft::util::one_line(&fragments.join(", ")))
+                        };
+                        let row = if edge.source == i.node {
+                            format!("{source} → {target}{written}")
+                        } else {
+                            format!("{target} ← {source}{written}")
+                        };
+                        writeln!(
+                            text,
+                            "{row} (depth {}, radius {}{seed})",
+                            i.depth, i.impact_radius
+                        )?;
+                    }
                 }
             }
             if has_construction_findings {

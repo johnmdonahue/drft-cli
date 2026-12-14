@@ -66,9 +66,11 @@ pub enum Commands {
         max_bytes: Option<usize>,
     },
 
-    /// List the nodes that transitively depend on the given files
+    /// List the nodes that transitively depend on the given files, with every link to check
     Impact {
-        /// Files to compute the impact of (at least one required)
+        /// Files to compute the impact of (at least one required). A deleted file
+        /// that other files still link is accepted. `-` reads paths from stdin,
+        /// one per line or NUL-separated.
         #[arg(required = true)]
         paths: Vec<String>,
 
