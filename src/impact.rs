@@ -1,9 +1,9 @@
 //! `drft impact`: list the nodes transitively affected by a change to the seed
 //! paths, as a flat, instruction-bearing list sorted by review priority. Each
 //! entry carries every edge that connects it to what reached it, so a node
-//! linking two changed files names both. The ranking metrics (`impact_radius`,
-//! `betweenness`) are computed inline over the composed graph — there is no
-//! separate analyses layer.
+//! linking two changed files names both. The review priority is computed inline
+//! over the composed graph, from each node's transitive dependents and its
+//! betweenness, and only orders the list — there is no separate analyses layer.
 //!
 //! A seed is a node or a path that current edges still point at, such as a
 //! deleted file: the files linking it are its dependents. A seed linked from
@@ -108,7 +108,7 @@ impl ImpactEdge {
     }
 }
 
-/// One impacted node with the edges that reached it and its ranking metrics.
+/// One impacted node with the edges that reached it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Impacted {
     pub node: String,
@@ -117,52 +117,51 @@ pub struct Impacted {
     pub depth: usize,
     /// Whether this node is itself one of the seeds.
     pub seed: bool,
-    /// Count of nodes that transitively depend on this node.
-    pub impact_radius: usize,
-    /// Betweenness centrality of this node in the whole graph.
-    pub betweenness: f64,
     /// Every edge, in the traversed direction, between this node and a node at
     /// `depth - 1`.
     pub edges: Vec<ImpactEdge>,
     pub fix: String,
 }
 
-/// Compute the impacted set for `seeds`. A seed is a node or a path some edge
-/// targets; anything else is skipped.
-pub fn compute(
-    graph: &Graph,
+/// Each edge at `node` paired with the node at its other end. With `away`, the
+/// edges lead outward along the traversal — inbound to the files linking `node`,
+/// outbound to the files it links. Without it, they lead back toward the seeds.
+fn ends<'g>(
+    forward: &Adjacency<'g>,
+    reverse: &Adjacency<'g>,
+    direction: Direction,
+    node: &str,
+    away: bool,
+) -> Vec<(&'g Edge, &'g str)> {
+    let mut out = Vec::new();
+    if matches!(direction, Direction::Inbound | Direction::Both) {
+        let side = if away { reverse } else { forward };
+        for &edge in side.get(node).into_iter().flatten() {
+            let other = if away { &edge.source } else { &edge.target };
+            out.push((edge, other.as_str()));
+        }
+    }
+    if matches!(direction, Direction::Outbound | Direction::Both) {
+        let side = if away { forward } else { reverse };
+        for &edge in side.get(node).into_iter().flatten() {
+            let other = if away { &edge.target } else { &edge.source };
+            out.push((edge, other.as_str()));
+        }
+    }
+    out
+}
+
+/// The shortest distance from the nearest seed to every node the walk reaches
+/// within `max_depth`, and the seeds themselves, at distance 0. A seed is a node
+/// or a path some edge targets; anything else is skipped.
+fn reach<'g>(
+    graph: &'g Graph,
+    forward: &Adjacency<'g>,
+    reverse: &Adjacency<'g>,
     seeds: &[String],
     direction: Direction,
     max_depth: Option<usize>,
-) -> Vec<Impacted> {
-    let (forward, reverse) = adjacency(graph);
-    let betweenness = betweenness(graph);
-    let inbound = matches!(direction, Direction::Inbound | Direction::Both);
-    let outbound = matches!(direction, Direction::Outbound | Direction::Both);
-
-    // Each edge at `node` paired with the node at its other end. With `away`,
-    // the edges lead outward along the traversal — inbound to the files linking
-    // `node`, outbound to the files it links. Without it, they lead back toward
-    // the seeds.
-    let ends = |node: &str, away: bool| -> Vec<(&Edge, &str)> {
-        let mut out = Vec::new();
-        if inbound {
-            let side = if away { &reverse } else { &forward };
-            for edge in side.get(node).into_iter().flatten() {
-                let other = if away { &edge.source } else { &edge.target };
-                out.push((*edge, other.as_str()));
-            }
-        }
-        if outbound {
-            let side = if away { &forward } else { &reverse };
-            for edge in side.get(node).into_iter().flatten() {
-                let other = if away { &edge.target } else { &edge.source };
-                out.push((*edge, other.as_str()));
-            }
-        }
-        out
-    };
-
+) -> (HashMap<&'g str, usize>, HashSet<&'g str>) {
     let mut distance: HashMap<&str, usize> = HashMap::new();
     let mut seed_set: HashSet<&str> = HashSet::new();
     let mut queue: VecDeque<&str> = VecDeque::new();
@@ -186,18 +185,49 @@ pub fn compute(
         if max_depth.is_some_and(|max| depth >= max) {
             continue;
         }
-        for (_, next) in ends(node, true) {
+        for (_, next) in ends(forward, reverse, direction, node, true) {
             if !distance.contains_key(next) {
                 distance.insert(next, depth + 1);
                 queue.push_back(next);
             }
         }
     }
+    (distance, seed_set)
+}
+
+/// How many nodes the walk would add with no depth bound: those whose shortest
+/// distance from a seed exceeds `max_depth`. Every such node is reported once
+/// the bound is lifted, since it is reached through a node one hop nearer.
+pub fn beyond_depth(
+    graph: &Graph,
+    seeds: &[String],
+    direction: Direction,
+    max_depth: Option<usize>,
+) -> usize {
+    let Some(max) = max_depth else {
+        return 0;
+    };
+    let (forward, reverse) = adjacency(graph);
+    let (distance, _) = reach(graph, &forward, &reverse, seeds, direction, None);
+    distance.values().filter(|&&dist| dist > max).count()
+}
+
+/// Compute the impacted set for `seeds`, in review order. A seed is a node or a
+/// path some edge targets; anything else is skipped.
+pub fn compute(
+    graph: &Graph,
+    seeds: &[String],
+    direction: Direction,
+    max_depth: Option<usize>,
+) -> Vec<Impacted> {
+    let (forward, reverse) = adjacency(graph);
+    let betweenness = betweenness(graph);
+    let (distance, seed_set) = reach(graph, &forward, &reverse, seeds, direction, max_depth);
 
     // A non-seed is reported at its distance. A seed is reported at depth 1 when
     // another seed reaches it in one hop. Either way its edges are the ones to
     // nodes one hop nearer: for a seed, the other seeds.
-    let mut impacted: Vec<Impacted> = Vec::new();
+    let mut ranked: Vec<(f64, Impacted)> = Vec::new();
     for (&node, &dist) in &distance {
         let seed = seed_set.contains(node);
         let depth = if seed { 1 } else { dist };
@@ -205,7 +235,7 @@ pub fn compute(
             continue;
         }
         let mut edges: Vec<ImpactEdge> = Vec::new();
-        for (edge, other) in ends(node, false) {
+        for (edge, other) in ends(&forward, &reverse, direction, node, false) {
             let nearer = if seed {
                 other != node && seed_set.contains(other)
             } else {
@@ -220,60 +250,99 @@ pub fn compute(
         }
         edges.sort_by(|a, b| (&a.source, &a.target).cmp(&(&b.source, &b.target)));
         edges.dedup();
-        let fix = fix(node, &edges);
-        impacted.push(Impacted {
-            node: node.to_string(),
-            depth,
-            seed,
-            impact_radius: reverse_reach_count(&reverse, node),
-            betweenness: betweenness.get(node).copied().unwrap_or(0.0),
-            edges,
-            fix,
-        });
+        let fix = fix(graph, node, &edges);
+        // Review priority: many transitive dependents at shallow depth first,
+        // then betweenness.
+        let priority = reverse_reach_count(&reverse, node) as f64 / depth as f64
+            + betweenness.get(node).copied().unwrap_or(0.0);
+        ranked.push((
+            priority,
+            Impacted {
+                node: node.to_string(),
+                depth,
+                seed,
+                edges,
+                fix,
+            },
+        ));
     }
 
-    // Review priority: high impact_radius at shallow depth first, then betweenness.
-    impacted.sort_by(|a, b| {
-        let pa = a.impact_radius as f64 / a.depth as f64 + a.betweenness;
-        let pb = b.impact_radius as f64 / b.depth as f64 + b.betweenness;
-        pb.partial_cmp(&pa)
+    ranked.sort_by(|(pa, a), (pb, b)| {
+        pb.partial_cmp(pa)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.node.cmp(&b.node))
     });
-    impacted
+    ranked.into_iter().map(|(_, item)| item).collect()
 }
 
 /// The review instruction for one impacted node, stated as what it links and
-/// what links it, never as who changed what.
-fn fix(node: &str, edges: &[ImpactEdge]) -> String {
+/// what links it, never as who changed what. A path that is not in the graph is
+/// named as such, since there is nothing there to review: drft cannot tell a
+/// deleted file from one that never existed, so it says neither. A URI is not a
+/// path, and keeps the ordinary wording.
+fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
+    let absent = |path: &str| !crate::util::is_uri(path) && !graph.nodes.contains_key(path);
+    let plural =
+        |edges: &[&ImpactEdge]| edges.iter().map(|e| e.links.len().max(1)).sum::<usize>() > 1;
+    let lines = |edges: &[&ImpactEdge]| {
+        let mut lines: Vec<usize> = edges.iter().flat_map(|e| e.lines()).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines_suffix(&lines)
+    };
+    let names = |paths: Vec<&str>| paths.join(", ");
+    let located = |edges: &[&ImpactEdge]| {
+        edges
+            .iter()
+            .map(|e| format!("{}{}", e.source, lines_suffix(&e.lines())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
     let mut parts = Vec::new();
-    let mut lines: Vec<usize> = Vec::new();
-    let mut targets: Vec<&str> = Vec::new();
-    let mut sources: Vec<&str> = Vec::new();
-    for edge in edges {
-        if edge.source == node {
-            targets.push(&edge.target);
-            lines.extend(edge.lines());
-        } else {
-            sources.push(&edge.source);
-        }
-    }
-    lines.sort_unstable();
-    lines.dedup();
-    if !targets.is_empty() {
+    let (live, gone): (Vec<&ImpactEdge>, Vec<&ImpactEdge>) = edges
+        .iter()
+        .filter(|edge| edge.source == node)
+        .partition(|edge| !absent(&edge.target));
+    if !live.is_empty() {
         parts.push(format!(
             "{} may change — review {node}{} to ensure it still accurately reflects {}",
-            targets.join(", "),
-            lines_suffix(&lines),
-            if targets.len() == 1 { "it" } else { "them" }
+            names(live.iter().map(|e| e.target.as_str()).collect()),
+            lines(&live),
+            if live.len() == 1 { "it" } else { "them" }
         ));
     }
-    if !sources.is_empty() {
+    if !gone.is_empty() {
+        let many = plural(&gone);
         parts.push(format!(
-            "{} {} {node} — review {node} if a change there relies on what it says",
-            sources.join(", "),
-            if sources.len() == 1 { "links" } else { "link" }
+            "{} {} not in the graph, so {node}{} {} — repair or remove the {}, or restore the {}",
+            names(gone.iter().map(|e| e.target.as_str()).collect()),
+            if gone.len() == 1 { "is" } else { "are" },
+            lines(&gone),
+            if many {
+                "links paths that do not resolve"
+            } else {
+                "links a path that does not resolve"
+            },
+            if many { "links" } else { "link" },
+            if gone.len() == 1 { "file" } else { "files" },
         ));
+    }
+    let sources: Vec<&ImpactEdge> = edges.iter().filter(|edge| edge.source != node).collect();
+    if !sources.is_empty() {
+        let verb = if sources.len() == 1 { "links" } else { "link" };
+        if absent(node) {
+            parts.push(format!(
+                "{} {verb} {node}, which is not in the graph — repair or remove the {}",
+                located(&sources),
+                if plural(&sources) { "links" } else { "link" },
+            ));
+        } else {
+            parts.push(format!(
+                "{} {verb} {node} — review {node} if a change there relies on what it says",
+                names(sources.iter().map(|e| e.source.as_str()).collect()),
+            ));
+        }
     }
     parts.join("; ")
 }
@@ -667,11 +736,73 @@ mod tests {
     }
 
     #[test]
-    fn radius_counts_transitive_dependents() {
+    fn reach_count_counts_transitive_dependents() {
         let graph = graph_from(&[("a.md", "b.md"), ("b.md", "c.md")]);
-        let impacted = compute(&graph, &["c.md".into()], Direction::Inbound, None);
-        // b.md has one transitive dependent (a.md).
-        let b = impacted.iter().find(|i| i.node == "b.md").unwrap();
-        assert_eq!(b.impact_radius, 1);
+        let (_, reverse) = adjacency(&graph);
+        // c.md has two transitive dependents, b.md one.
+        assert_eq!(reverse_reach_count(&reverse, "c.md"), 2);
+        assert_eq!(reverse_reach_count(&reverse, "b.md"), 1);
+    }
+
+    /// The nodes past the bound are counted once each, in the walked direction,
+    /// and none remain when there is no bound.
+    #[test]
+    fn beyond_depth_counts_what_lifting_the_bound_adds() {
+        // a -> b -> c -> d, and e -> c.
+        let graph = graph_from(&[
+            ("a.md", "b.md"),
+            ("b.md", "c.md"),
+            ("c.md", "d.md"),
+            ("e.md", "c.md"),
+        ]);
+        let seeds = ["d.md".to_string()];
+        assert_eq!(beyond_depth(&graph, &seeds, Direction::Inbound, Some(1)), 3);
+        assert_eq!(beyond_depth(&graph, &seeds, Direction::Inbound, Some(2)), 1);
+        assert_eq!(beyond_depth(&graph, &seeds, Direction::Inbound, Some(3)), 0);
+        assert_eq!(beyond_depth(&graph, &seeds, Direction::Inbound, None), 0);
+        assert_eq!(
+            beyond_depth(&graph, &seeds, Direction::Outbound, Some(1)),
+            0
+        );
+        let listed = compute(&graph, &seeds, Direction::Inbound, Some(1)).len();
+        let all = compute(&graph, &seeds, Direction::Inbound, None).len();
+        assert_eq!(all - listed, 3);
+    }
+
+    /// A target that is not in the graph is named as such, apart from the live
+    /// targets beside it; a URI keeps the ordinary wording.
+    #[test]
+    fn fix_names_a_target_that_is_not_in_the_graph() {
+        let mut fs = Graph::labeled("fs");
+        fs.set_node("doc.md", fs_node());
+        fs.set_node("live.md", fs_node());
+        fs.add_edge(Edge::new("doc.md", "live.md"));
+        fs.add_edge(Edge::new("doc.md", "gone.md"));
+        fs.add_edge(Edge::new("doc.md", "https://example.com/x"));
+        let graph = compose(&GraphSet::new(vec![fs]));
+        let seeds = ["live.md".to_string(), "gone.md".to_string()];
+        let inbound = compute(&graph, &seeds, Direction::Inbound, None);
+        assert_eq!(
+            inbound[0].fix,
+            "live.md may change — review doc.md to ensure it still accurately reflects it; gone.md is not in the graph, so doc.md links a path that does not resolve — repair or remove the link, or restore the file"
+        );
+        let outbound = compute(&graph, &["doc.md".into()], Direction::Outbound, None);
+        let fix = |node: &str| {
+            outbound
+                .iter()
+                .find(|i| i.node == node)
+                .unwrap()
+                .fix
+                .clone()
+        };
+        assert_eq!(
+            fix("gone.md"),
+            "doc.md links gone.md, which is not in the graph — repair or remove the link"
+        );
+        assert!(
+            fix("https://example.com/x").ends_with("if a change there relies on what it says"),
+            "{}",
+            fix("https://example.com/x")
+        );
     }
 }

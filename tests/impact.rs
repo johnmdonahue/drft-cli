@@ -37,7 +37,7 @@ fn impact_shows_transitive_dependents() {
 fn impact_defaults_to_one_hop() {
     // The question asked at an edit is "what names this file directly" — each hit
     // a promise someone wrote down. `index.md` sits a hop further back and is
-    // reported only by its JSON radius, not enumerated.
+    // counted, not enumerated.
     let dir = TempDir::new().unwrap();
     fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
     fs::write(dir.path().join("index.md"), "[setup](setup.md)").unwrap();
@@ -59,9 +59,30 @@ fn impact_defaults_to_one_hop() {
         "depth-2 node should not be enumerated by default, got: {stdout}"
     );
     assert!(output.status.success());
-    // The wider set is still signalled rather than hidden.
-    let v = impact_json(dir.path(), &["config.md"]);
-    assert_eq!(entry(&v, "setup.md")["impact_radius"], 1, "{v}");
+    // The wider set is still signalled rather than hidden, and only while there
+    // is one.
+    assert!(
+        stdout.contains("1 more node beyond --depth 1; widen with --depth all\n"),
+        "{stdout}"
+    );
+    assert_eq!(impact_json(dir.path(), &["config.md"])["beyond_depth"], 1);
+    let v = impact_json(dir.path(), &["config.md", "--depth", "all"]);
+    assert_eq!(v["beyond_depth"], 0, "{v}");
+    assert!(entry(&v, "setup.md").get("impact_radius").is_none(), "{v}");
+    let all = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap()])
+        .args(["impact", "config.md", "--depth", "all"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&all.stdout).contains("beyond --depth"));
+    // Nothing past the bound at the default depth either: `index.md` is the end.
+    let edge = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "setup.md"])
+        .output()
+        .unwrap();
+    let edge = String::from_utf8_lossy(&edge.stdout);
+    assert!(edge.contains("index.md"), "{edge}");
+    assert!(!edge.contains("beyond --depth"), "{edge}");
 }
 
 #[test]
@@ -467,6 +488,11 @@ fn a_deleted_path_seeds_the_files_still_linking_it() {
     assert!(
         stdout.contains("other.md:3 → gone.md (depth 1)\n"),
         "{stdout}"
+    );
+    let v = impact_json(dir.path(), &["gone.md"]);
+    assert_eq!(
+        entry(&v, "other.md")["fix"],
+        "gone.md is not in the graph, so other.md:3 links a path that does not resolve — repair or remove the link, or restore the file"
     );
     assert!(
         stdout.contains("warn[unresolved-edge]: other.md:3 → gone.md"),
