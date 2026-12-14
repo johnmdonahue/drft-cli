@@ -612,7 +612,7 @@ fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "hint[unparsed-seed]: lib.rs (no configured graph parses this file or 2 other files in the graph"
+            "hint[unparsed-seed]: lib.rs (no configured graph parses this file or 2 other files in the graph (main.rs, util.rs), so"
         ),
         "{stderr}"
     );
@@ -628,6 +628,17 @@ fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
     let v = impact_json(dir.path(), &["lib.rs"]);
     assert_eq!(v["hints"][0]["name"], "unparsed-seed", "{v}");
     assert_eq!(v["hints"][0]["locus"], "lib.rs", "{v}");
+    // A long list names the first few and counts the rest.
+    for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+        fs::write(dir.path().join(name), "\n").unwrap();
+    }
+    let v = impact_json(dir.path(), &["lib.rs"]);
+    let message = v["hints"][0]["message"].as_str().unwrap();
+    assert!(
+        message
+            .contains("6 other files in the graph (a.rs, b.rs, c.rs, d.rs, main.rs, and 1 more)"),
+        "{message}"
+    );
 }
 
 /// The hint stays quiet for a parsed seed, and for an unparsed seed when every

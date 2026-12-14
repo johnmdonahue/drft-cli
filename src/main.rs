@@ -1277,24 +1277,38 @@ fn hint_unparsed_seeds(
     if unparsed_seeds.is_empty() {
         return Ok(());
     }
-    let others = composed
+    let others: Vec<&String> = composed
         .nodes
         .iter()
         .filter(|(path, node)| {
             node.fs_type() == Some("file") && !seeds.contains(path) && !parsed(path)
         })
-        .count();
-    if others == 0 {
+        .map(|(path, _)| path)
+        .collect();
+    if others.is_empty() {
         return Ok(());
     }
-    let files = if others == 1 { "file" } else { "files" };
+    // Name the first few, so a small set needs no second command to find; a
+    // large one is searched as a tree anyway.
+    const NAMED: usize = 5;
+    let count = others.len();
+    let files = if count == 1 { "file" } else { "files" };
+    let mut names = others
+        .iter()
+        .take(NAMED)
+        .map(|path| path.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if count > NAMED {
+        write!(names, ", and {} more", count - NAMED)?;
+    }
     // One hint per seed, so each carries its path as the locus; the advice is
     // shared, so only the first carries it.
     for (i, seed) in unparsed_seeds.into_iter().enumerate() {
         let mut hint = Hint::new(
             "unparsed-seed",
             format!(
-                "no configured graph parses this file or {others} other {files} in the graph, so links written in them cannot appear in this result"
+                "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
             ),
         )
         .at(seed.as_str());

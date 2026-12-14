@@ -30,7 +30,7 @@ A seed is a node, or a path that current edges still target, such as a deleted f
 
 Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node linking two seeds therefore names both. A seed that links another seed is reported too, at depth 1 and marked as a seed, because a caller that changed both still has to check one against the other. Each edge lists its links: the line in the source file and the destination as its parser read it, before path resolution, fragment included. An edge no parser located, such as a symlink's, lists none.
 
-Impact sees only links written in files a configured graph parses. When a seed is a file no graph's `files` globs match, such as a source file in a graph of markdown, and the graph holds other such files, an `unparsed-seed` hint names the seed and counts those files. Links in them cannot appear in the result, so search them directly. A parsed seed raises no such hint, and neither does a graph whose other files are all parsed.
+Impact sees only links written in files a configured graph parses. When a seed is a file no graph's `files` globs match, such as a source file in a graph of markdown, and the graph holds other such files, an `unparsed-seed` hint names the seed and those files, the first few by name and the rest by count. Links in them cannot appear in the result, so search them directly. A parsed seed raises no such hint, and neither does a graph whose other files are all parsed.
 
 Impact carries diagnostics that qualify the answer:
 
@@ -175,7 +175,7 @@ Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusi
 | `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read               |
 | `unmatched-stdin-path`      | `impact -` read a path that is neither a node nor linked, and skipped it                                |
 | `no-stdin-paths`            | `impact -` read an empty list, which reads the same as a list with no dependents                        |
-| `unparsed-seed`             | An `impact` seed is a file no configured graph parses, and other such files could link it unseen        |
+| `unparsed-seed`             | An `impact` seed is a file no configured graph parses, and the other such files named could link it     |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.
 
