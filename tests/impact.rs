@@ -674,6 +674,16 @@ fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
         "{beside}"
     );
     assert!(!beside.contains("(main.rs)"), "{beside}");
+    // Both ways, the seed's own links and the others' are missing.
+    let either = run(&["lib.rs", "--direction", "both"]);
+    assert!(
+        either.contains("1 other file in the graph (main.rs)"),
+        "{either}"
+    );
+    assert!(
+        either.contains("next: read this file for its own references, and search the others"),
+        "{either}"
+    );
     fs::remove_file(dir.path().join("main.rs")).unwrap();
     let outbound = run(&["lib.rs", "--direction", "outbound"]);
     assert!(
@@ -689,8 +699,9 @@ fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
     assert!(!deleted.contains("unparsed-seed"), "{deleted}");
 }
 
-/// The hint stays quiet for a parsed seed, and for an unparsed seed when every
-/// other file in the graph is parsed, since nothing unseen remains to link it.
+/// Walking inbound, the hint stays quiet for a parsed seed, and for an unparsed
+/// seed when every other file in the graph is parsed, since nothing unseen
+/// remains to link it.
 #[test]
 fn the_unparsed_seed_hint_is_quiet_when_nothing_is_unseen() {
     let dir = working_set();

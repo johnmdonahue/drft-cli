@@ -1240,12 +1240,12 @@ fn impact_seeds(
     Ok(seeds)
 }
 
-/// Name each seed no configured graph parses whose result has links drft cannot
-/// see, so a short or empty list is not read as complete. Walking inbound, those
-/// are links written in the other files no graph parses, other seeds included,
-/// since passing a file does not make drft read it; a graph whose other files
-/// are all parsed has none, and stays quiet. Walking outbound, they are the
-/// links written in the seed itself. A parsed seed stays quiet: its dependents
+/// Name each seed no configured graph parses whose result may be missing links,
+/// so a short or empty list is not read as complete. Walking inbound, those are
+/// links written in the other files no graph parses, other seeds included, since
+/// passing a file does not make drft read it; with no such file, inbound stays
+/// quiet. Walking outbound, they are the links written in a live seed itself.
+/// Walking both ways, either applies. A parsed seed stays quiet: its dependents
 /// are usually files of its own kind, which a graph reads.
 fn hint_unparsed_seeds(
     composed: &drft::model::Graph,
@@ -1292,6 +1292,7 @@ fn hint_unparsed_seeds(
     const NAMED: usize = 5;
     const SEARCH_OTHERS: &str = "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match";
     const READ_SEED: &str = "read the file for its references directly; drft sees links only in files a graph's `files` globs match";
+    const READ_AND_SEARCH: &str = "read this file for its own references, and search the others for references to it, for example with grep; drft sees links only in files a graph's `files` globs match";
     // One hint per seed, so each carries its path as the locus. Each piece of
     // advice is shared, so only the first hint giving it carries it.
     let mut advised: Vec<&str> = Vec::new();
@@ -1301,6 +1302,7 @@ fn hint_unparsed_seeds(
             .filter(|path| **path != seed)
             .map(|path| path.as_str())
             .collect();
+        let own_links = outbound && composed.nodes.contains_key(seed.as_str());
         let (message, next) = if inbound && !others.is_empty() {
             let count = others.len();
             let files = if count == 1 { "file" } else { "files" };
@@ -1312,9 +1314,13 @@ fn hint_unparsed_seeds(
                 format!(
                     "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
                 ),
-                SEARCH_OTHERS,
+                if own_links {
+                    READ_AND_SEARCH
+                } else {
+                    SEARCH_OTHERS
+                },
             )
-        } else if outbound && composed.nodes.contains_key(seed.as_str()) {
+        } else if own_links {
             (
                 "no configured graph parses this file, so links written in it cannot appear in this result".to_string(),
                 READ_SEED,
