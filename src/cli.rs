@@ -66,7 +66,7 @@ pub enum Commands {
         max_bytes: Option<usize>,
     },
 
-    /// List the nodes that transitively depend on the given files, with every link to check
+    /// List what depends on the given files, or with --direction outbound what they depend on, with every link to check
     Impact {
         /// Files to compute the impact of (at least one required). A deleted file
         /// that other files still link is accepted. `-` reads paths from stdin,
@@ -78,7 +78,8 @@ pub enum Commands {
         #[arg(long, default_value = "1")]
         depth: Depth,
 
-        /// Traversal direction
+        /// Traversal direction: inbound lists the files linking the given files,
+        /// outbound lists what the given files link, and both follows either
         #[arg(long, default_value = "inbound")]
         direction: Direction,
 
