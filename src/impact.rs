@@ -1,7 +1,7 @@
 //! `drft impact`: list the nodes transitively affected by a change to the seed
 //! paths, as a flat, instruction-bearing list sorted by review priority. Each
-//! entry carries every edge that connects it to what reached it, so a node
-//! linking two changed files names both. The review priority is computed inline
+//! entry carries every edge that connects it to what reached it, so a node one
+//! hop from two changed files names both. The review priority is computed inline
 //! over the composed graph, from each node's transitive dependents and its
 //! betweenness, and only orders the list — there is no separate analyses layer.
 //!
@@ -9,7 +9,7 @@
 //! deleted file: the files linking it are its dependents. A seed one hop from
 //! another seed in the walked direction is reported too, because a caller that
 //! changed both still has to check one against the other: inbound, a seed linking
-//! another seed; outbound, a seed another seed links.
+//! another seed; outbound, a seed another seed links; both ways, either.
 //!
 //! Traversal is cycle-safe (a distance map), so a dependency cycle resolves
 //! without looping.
@@ -566,8 +566,8 @@ mod tests {
     }
 
     #[test]
-    fn a_dependent_of_two_seeds_names_both() {
-        // doc links a and b. One `via` used to name only one of them.
+    fn a_node_one_hop_from_two_seeds_names_both() {
+        // Inbound, doc links a and b. One `via` used to name only one of them.
         let graph = graph_from(&[("doc.md", "a.md"), ("doc.md", "b.md")]);
         let impacted = compute(
             &graph,
@@ -583,6 +583,21 @@ mod tests {
             "{}",
             impacted[0].fix
         );
+        // Outbound, the node both seeds link names both.
+        let graph = graph_from(&[("a.md", "doc.md"), ("b.md", "doc.md")]);
+        let impacted = compute(
+            &graph,
+            &["a.md".into(), "b.md".into()],
+            Direction::Outbound,
+            None,
+        );
+        assert_eq!(impacted_nodes(&impacted), vec!["doc.md"]);
+        let sources: Vec<&str> = impacted[0]
+            .edges
+            .iter()
+            .map(|e| e.source.as_str())
+            .collect();
+        assert_eq!(sources, vec!["a.md", "b.md"]);
     }
 
     #[test]
