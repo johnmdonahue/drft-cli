@@ -1244,9 +1244,9 @@ fn impact_seeds(
 /// so a short or empty list is not read as complete. Walking inbound, those are
 /// links written in the other files no graph parses, other seeds included, since
 /// passing a file does not make drft read it; with no such file, inbound stays
-/// quiet. Walking outbound, they are the links written in a live seed itself.
-/// Walking both ways, either applies. A parsed seed stays quiet: its dependents
-/// are usually files of its own kind, which a graph reads.
+/// quiet. Walking outbound, they are the links written in the seed itself, when
+/// it is in the graph. Walking both ways, either applies. A parsed seed stays
+/// quiet: its dependents are usually files of its own kind, which a graph reads.
 fn hint_unparsed_seeds(
     composed: &drft::model::Graph,
     config: &Config,
@@ -1291,11 +1291,10 @@ fn hint_unparsed_seeds(
     // large one is searched as a tree anyway.
     const NAMED: usize = 5;
     const SEARCH_OTHERS: &str = "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match";
-    const READ_SEED: &str = "read the file for its references directly; drft sees links only in files a graph's `files` globs match";
+    const READ_SEED: &str = "read this file for its references directly; drft sees links only in files a graph's `files` globs match";
     const READ_AND_SEARCH: &str = "read this file for its own references, and search the others for references to it, for example with grep; drft sees links only in files a graph's `files` globs match";
-    // One hint per seed, so each carries its path as the locus. Each piece of
-    // advice is shared, so only the first hint giving it carries it.
-    let mut advised: Vec<&str> = Vec::new();
+    // One hint per seed, so each carries its path as the locus. Each carries its
+    // own advice too, because the advice names that seed.
     for seed in unparsed_seeds {
         let others: Vec<&str> = unparsed
             .iter()
@@ -1328,12 +1327,11 @@ fn hint_unparsed_seeds(
         } else {
             continue;
         };
-        let mut hint = Hint::new("unparsed-seed", message).at(seed.as_str());
-        if !advised.contains(&next) {
-            advised.push(next);
-            hint = hint.with_next(next);
-        }
-        hints.push(hint);
+        hints.push(
+            Hint::new("unparsed-seed", message)
+                .at(seed.as_str())
+                .with_next(next),
+        );
     }
     Ok(())
 }

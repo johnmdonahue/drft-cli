@@ -33,7 +33,7 @@ Each impacted node carries every edge, in the traversed direction, between it an
 Impact cannot see links written in a file no configured graph's `files` globs match, such as a source file in a graph of markdown, whether or not you pass it as a seed. When a seed matches no graph's globs, an `unparsed-seed` hint says which links may be missing from the result:
 
 - Walking inbound, the hint names the other such files in the graph, other seeds included, the first few by name and the rest by count. Search them directly. With no other such file, inbound raises nothing.
-- Walking outbound, the missing links are the ones written in the seed itself, so read it. A deleted seed has none left.
+- Walking outbound, the missing links are the ones written in the seed itself, so read it. A seed that is not in the graph, such as a deleted or ignored file, raises nothing here.
 - Walking both ways, the hint gives whichever of those applies, or both.
 
 A seed that matches a graph's globs raises no such hint.

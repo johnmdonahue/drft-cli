@@ -593,7 +593,7 @@ fn text_rows_lead_with_the_impacted_node() {
 
 /// A seed no graph parses, beside other files no graph parses, is named: links in
 /// those files cannot appear, so the result is not complete. One hint per such
-/// seed, a deleted one included, and the advice only once.
+/// seed, a deleted one included, each with its advice.
 #[test]
 fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
     let dir = working_set();
@@ -621,8 +621,8 @@ fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
     // A directory is never a file a graph would read.
     assert!(!stderr.contains("unparsed-seed]: sub"), "{stderr}");
     assert_eq!(
-        stderr.matches("for example with grep").count(),
-        1,
+        stderr.matches("next: search those files").count(),
+        2,
         "{stderr}"
     );
     let v = impact_json(dir.path(), &["lib.rs"]);
@@ -674,14 +674,18 @@ fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
         "{beside}"
     );
     assert!(!beside.contains("(main.rs)"), "{beside}");
-    // Both ways, the seed's own links and the others' are missing.
-    let either = run(&["lib.rs", "--direction", "both"]);
+    // Both ways, neither the seed's own links nor the others' can appear, and the
+    // advice names each seed, so every hint carries it.
+    let either = run(&["lib.rs", "main.rs", "--direction", "both"]);
     assert!(
         either.contains("1 other file in the graph (main.rs)"),
         "{either}"
     );
-    assert!(
-        either.contains("next: read this file for its own references, and search the others"),
+    assert_eq!(
+        either
+            .matches("next: read this file for its own references, and search the others")
+            .count(),
+        2,
         "{either}"
     );
     fs::remove_file(dir.path().join("main.rs")).unwrap();
@@ -690,7 +694,10 @@ fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
         outbound.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file, so links written in it cannot appear"),
         "{outbound}"
     );
-    assert!(outbound.contains("next: read the file"), "{outbound}");
+    assert!(
+        outbound.contains("next: read this file for its references"),
+        "{outbound}"
+    );
     let inbound = run(&["lib.rs"]);
     assert!(!inbound.contains("unparsed-seed"), "{inbound}");
     // A deleted seed has no links of its own left to miss.
