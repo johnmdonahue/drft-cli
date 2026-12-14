@@ -782,6 +782,28 @@ fn the_unparsed_seed_hint_is_quiet_when_nothing_is_unseen() {
     assert!(!every_file.contains("unparsed-seed"), "{every_file}");
 }
 
+/// Each path that is not in the graph gets its own clause, carrying the lines of
+/// its own links.
+#[test]
+fn each_absent_target_carries_its_own_lines() {
+    let dir = working_set();
+    fs::write(
+        dir.path().join("list.md"),
+        "[one](gone1.md)\n\n[two](gone2.md)\n",
+    )
+    .unwrap();
+    let v = impact_json(dir.path(), &["gone1.md", "gone2.md"]);
+    let fix = entry(&v, "list.md")["fix"].as_str().unwrap().to_string();
+    assert!(
+        fix.starts_with("gone1.md is not in the graph, so list.md:1 links"),
+        "{fix}"
+    );
+    assert!(
+        fix.contains("; gone2.md is not in the graph, so list.md:3 links"),
+        "{fix}"
+    );
+}
+
 /// An empty list reads as no dependents, which is also what a failed upstream
 /// command produces, so it says so.
 #[test]
