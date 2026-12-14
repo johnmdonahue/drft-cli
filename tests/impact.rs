@@ -68,7 +68,24 @@ fn impact_defaults_to_one_hop() {
     assert_eq!(impact_json(dir.path(), &["config.md"])["beyond_depth"], 1);
     let v = impact_json(dir.path(), &["config.md", "--depth", "all"]);
     assert_eq!(v["beyond_depth"], 0, "{v}");
-    assert!(entry(&v, "setup.md").get("impact_radius").is_none(), "{v}");
+    let setup = entry(&v, "setup.md");
+    assert!(setup.get("impact_radius").is_none(), "{v}");
+    assert!(setup.get("betweenness").is_none(), "{v}");
+    // Outbound counts what lies past the bound in its own direction.
+    let out = impact_json(dir.path(), &["index.md", "--direction", "outbound"]);
+    assert_eq!(out["beyond_depth"], 1, "{out}");
+    fs::write(dir.path().join("root.md"), "[index](index.md)").unwrap();
+    let two = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "config.md"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&two.stdout)
+            .contains("2 more nodes beyond --depth 1; widen with --depth all\n"),
+        "{}",
+        String::from_utf8_lossy(&two.stdout)
+    );
+    fs::remove_file(dir.path().join("root.md")).unwrap();
     let all = drft_bin()
         .args(["-C", dir.path().to_str().unwrap()])
         .args(["impact", "config.md", "--depth", "all"])
@@ -492,7 +509,7 @@ fn a_deleted_path_seeds_the_files_still_linking_it() {
     let v = impact_json(dir.path(), &["gone.md"]);
     assert_eq!(
         entry(&v, "other.md")["fix"],
-        "gone.md is not in the graph, so other.md:3 links a path that does not resolve — repair or remove the link, or restore the file"
+        "gone.md is not in the graph, so other.md:3 links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
     );
     assert!(
         stdout.contains("warn[unresolved-edge]: other.md:3 → gone.md"),

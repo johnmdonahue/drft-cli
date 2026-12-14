@@ -195,9 +195,12 @@ fn reach<'g>(
     (distance, seed_set)
 }
 
-/// How many nodes the walk would add with no depth bound: those whose shortest
-/// distance from a seed exceeds `max_depth`. Every such node is reported once
-/// the bound is lifted, since it is reached through a node one hop nearer.
+/// How many entries `compute` would add with no depth bound: the nodes whose
+/// shortest distance from a seed exceeds `max_depth`. Every such node is
+/// reported once the bound is lifted, since it is reached through a node one
+/// hop nearer. The bound must be positive, as the CLI requires: at 0, `compute`
+/// also withholds the seeds it would report at depth 1, which this does not
+/// count.
 pub fn beyond_depth(
     graph: &Graph,
     seeds: &[String],
@@ -207,6 +210,7 @@ pub fn beyond_depth(
     let Some(max) = max_depth else {
         return 0;
     };
+    debug_assert!(max > 0, "a depth bound is positive");
     let (forward, reverse) = adjacency(graph);
     let (distance, _) = reach(graph, &forward, &reverse, seeds, direction, None);
     distance.values().filter(|&&dist| dist > max).count()
@@ -251,8 +255,8 @@ pub fn compute(
         edges.sort_by(|a, b| (&a.source, &a.target).cmp(&(&b.source, &b.target)));
         edges.dedup();
         let fix = fix(graph, node, &edges);
-        // Review priority: many transitive dependents at shallow depth first,
-        // then betweenness.
+        // Review priority: transitive dependents divided by depth, plus
+        // betweenness. The node key breaks ties.
         let priority = reverse_reach_count(&reverse, node) as f64 / depth as f64
             + betweenness.get(node).copied().unwrap_or(0.0);
         ranked.push((
@@ -277,13 +281,13 @@ pub fn compute(
 
 /// The review instruction for one impacted node, stated as what it links and
 /// what links it, never as who changed what. A path that is not in the graph is
-/// named as such, since there is nothing there to review: drft cannot tell a
-/// deleted file from one that never existed, so it says neither. A URI is not a
-/// path, and keeps the ordinary wording.
+/// named as such, since there is nothing there to review. It may be missing or
+/// excluded by an ignore rule, and a missing one may be deleted or may never
+/// have existed, so the wording assumes none of these. It says "each link"
+/// rather than counting, because identical links on one line are recorded once.
+/// A URI is not a path, and keeps the ordinary wording.
 fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
     let absent = |path: &str| !crate::util::is_uri(path) && !graph.nodes.contains_key(path);
-    let plural =
-        |edges: &[&ImpactEdge]| edges.iter().map(|e| e.links.len().max(1)).sum::<usize>() > 1;
     let lines = |edges: &[&ImpactEdge]| {
         let mut lines: Vec<usize> = edges.iter().flat_map(|e| e.lines()).collect();
         lines.sort_unstable();
@@ -313,19 +317,15 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
         ));
     }
     if !gone.is_empty() {
-        let many = plural(&gone);
+        let (is, a_path, it, file, path) = if gone.len() == 1 {
+            ("is", "a path", "it", "the file", "the path is")
+        } else {
+            ("are", "paths", "them", "the files", "the paths are")
+        };
         parts.push(format!(
-            "{} {} not in the graph, so {node}{} {} — repair or remove the {}, or restore the {}",
+            "{} {is} not in the graph, so {node}{} links {a_path} drft cannot resolve — repair or remove each link to {it}, or restore {file}, unless {path} excluded from the graph on purpose",
             names(gone.iter().map(|e| e.target.as_str()).collect()),
-            if gone.len() == 1 { "is" } else { "are" },
             lines(&gone),
-            if many {
-                "links paths that do not resolve"
-            } else {
-                "links a path that does not resolve"
-            },
-            if many { "links" } else { "link" },
-            if gone.len() == 1 { "file" } else { "files" },
         ));
     }
     let sources: Vec<&ImpactEdge> = edges.iter().filter(|edge| edge.source != node).collect();
@@ -333,9 +333,8 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
         let verb = if sources.len() == 1 { "links" } else { "link" };
         if absent(node) {
             parts.push(format!(
-                "{} {verb} {node}, which is not in the graph — repair or remove the {}",
+                "{} {verb} {node}, which is not in the graph — repair or remove each link to it, unless the path is excluded from the graph on purpose",
                 located(&sources),
-                if plural(&sources) { "links" } else { "link" },
             ));
         } else {
             parts.push(format!(
@@ -779,12 +778,23 @@ mod tests {
         fs.add_edge(Edge::new("doc.md", "live.md"));
         fs.add_edge(Edge::new("doc.md", "gone.md"));
         fs.add_edge(Edge::new("doc.md", "https://example.com/x"));
+        fs.add_edge(Edge::new("doc.md", "lost.md"));
         let graph = compose(&GraphSet::new(vec![fs]));
         let seeds = ["live.md".to_string(), "gone.md".to_string()];
         let inbound = compute(&graph, &seeds, Direction::Inbound, None);
         assert_eq!(
             inbound[0].fix,
-            "live.md may change — review doc.md to ensure it still accurately reflects it; gone.md is not in the graph, so doc.md links a path that does not resolve — repair or remove the link, or restore the file"
+            "live.md may change — review doc.md to ensure it still accurately reflects it; gone.md is not in the graph, so doc.md links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
+        );
+        let both_gone = compute(
+            &graph,
+            &["gone.md".into(), "lost.md".into()],
+            Direction::Inbound,
+            None,
+        );
+        assert_eq!(
+            both_gone[0].fix,
+            "gone.md, lost.md are not in the graph, so doc.md links paths drft cannot resolve — repair or remove each link to them, or restore the files, unless the paths are excluded from the graph on purpose"
         );
         let outbound = compute(&graph, &["doc.md".into()], Direction::Outbound, None);
         let fix = |node: &str| {
@@ -797,7 +807,7 @@ mod tests {
         };
         assert_eq!(
             fix("gone.md"),
-            "doc.md links gone.md, which is not in the graph — repair or remove the link"
+            "doc.md links gone.md, which is not in the graph — repair or remove each link to it, unless the path is excluded from the graph on purpose"
         );
         assert!(
             fix("https://example.com/x").ends_with("if a change there relies on what it says"),
