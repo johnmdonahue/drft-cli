@@ -6,12 +6,13 @@ All notable changes to drft are documented here.
 
 ### Breaking changes
 
-- **`drft impact` reports every link to check, including links between the files you pass.** Each impacted entry now carries `edges`, every edge between it and a node one hop nearer the seeds, in place of `via` and `lines`, which named one neighbour. Each edge lists its links with their line and the destination as its parser read it, fragment included. A seed that links another seed is reported at depth 1 with `seed: true`; seeds used to be left out, so a changed file citing another changed file was never flagged. Text prints one line per edge with the impacted node first, `source:lines → target` or `target ← source:lines`, and the links' fragments in brackets.
+- **`drft impact` reports every link to check, including links between the files you pass.** Each impacted entry now carries `edges`, every edge between it and a node one hop nearer the seeds, in place of `via` and `lines`, which named one neighbour. Each edge lists its links with their line and the destination as its parser read it, fragment included. A seed that links another seed is reported at depth 1 with `seed: true`; seeds used to be left out, so a changed file citing another changed file was never flagged. Text prints one line per edge with the impacted node first, `source:lines → target` or `target ← source:lines`, and the links' fragments in brackets. The text suffix is `(depth d)`, adding `also passed in` for a seed; `radius` no longer appears in text, and JSON keeps `impact_radius`.
 
 ### Added
 
 - **`drft impact` accepts a deleted file that other files still link.** The files linking it are its dependents, reported beside the `unresolved-edge` findings for those links. A path that is neither a node nor linked still exits 2.
 - **`drft impact -` reads paths from stdin**, newline- or NUL-separated, so another tool's list composes: `git diff --no-renames --name-only --relative -z <rev> | drft impact -`. Each listed path that is not a seed is skipped and named in a new `unmatched-stdin-path` hint; an empty list raises `no-stdin-paths`. `--config -` cannot be combined with it.
+- **`drft impact` says when a seed is a file no configured graph parses.** Links written in such files cannot appear in the result, so a clean-looking list of a code file's dependents was not complete. A new `unparsed-seed` hint names each such seed and counts the other unparsed files in the graph. It stays quiet for a parsed seed and for a graph whose other files are all parsed.
 
 ## 0.21.2 (2026-12-13)
 

@@ -1240,6 +1240,74 @@ fn impact_seeds(
     Ok(seeds)
 }
 
+/// Name each seed no configured graph parses, when the graph holds other files
+/// no graph parses. Links written in those files cannot appear in the result,
+/// so a short or empty list would read as complete when it is not. A parsed
+/// seed stays quiet: its dependents are usually files of its own kind, which a
+/// graph reads. So does a graph whose other files are all parsed, since nothing
+/// unseen remains to link the seed.
+fn hint_unparsed_seeds(
+    composed: &drft::model::Graph,
+    config: &Config,
+    seeds: &[String],
+    hints: &mut Hints,
+) -> Result<()> {
+    let globs = config
+        .graphs
+        .values()
+        .map(|graph| config::compile_globs(&graph.files))
+        .collect::<Result<Vec<_>>>()?;
+    let parsed = |path: &str| {
+        globs
+            .iter()
+            .any(|files| files.as_ref().is_none_or(|set| set.is_match(path)))
+    };
+    // A deleted seed has no node and is judged by its path; a directory or a
+    // symlink is never a file a graph would read.
+    let unparsed_seeds: Vec<&String> = seeds
+        .iter()
+        .filter(|seed| {
+            composed
+                .nodes
+                .get(seed.as_str())
+                .is_none_or(|node| node.fs_type() == Some("file"))
+                && !parsed(seed)
+        })
+        .collect();
+    if unparsed_seeds.is_empty() {
+        return Ok(());
+    }
+    let others = composed
+        .nodes
+        .iter()
+        .filter(|(path, node)| {
+            node.fs_type() == Some("file") && !seeds.contains(path) && !parsed(path)
+        })
+        .count();
+    if others == 0 {
+        return Ok(());
+    }
+    let files = if others == 1 { "file" } else { "files" };
+    // One hint per seed, so each carries its path as the locus; the advice is
+    // shared, so only the first carries it.
+    for (i, seed) in unparsed_seeds.into_iter().enumerate() {
+        let mut hint = Hint::new(
+            "unparsed-seed",
+            format!(
+                "no configured graph parses this file or {others} other {files} in the graph, so links written in them cannot appear in this result"
+            ),
+        )
+        .at(seed.as_str());
+        if i == 0 {
+            hint = hint.with_next(
+                "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match",
+            );
+        }
+        hints.push(hint);
+    }
+    Ok(())
+}
+
 /// Resolve a lock path to a node key present in the graph or, when its file is
 /// gone, in the existing lockfile. A live node re-snapshots; a key that survives
 /// only in the lock is a deletion under review, and naming it drops the entry.
@@ -1857,6 +1925,7 @@ fn run_impact(
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
 
     let seeds = impact_seeds(&composed, graph_root, paths, hints)?;
+    hint_unparsed_seeds(&composed, config, &seeds, hints)?;
 
     let dir = match direction {
         Direction::Inbound => impact::Direction::Inbound,
@@ -1939,12 +2008,15 @@ fn run_impact(
                 // always comes first, so a row reads the same in any direction:
                 // `doc.md:3 → src.md` when the impacted file holds the link,
                 // `src.md ← doc.md:3` when the file linking it is the one nearer
-                // the seeds. The suffix describes the impacted node. Fragments
-                // the links carry follow in brackets; a spelling that differs
-                // only by relative path is left to JSON, since nearly every link
-                // from a subdirectory would carry one.
+                // the seeds. The suffix describes the impacted node, and names a
+                // seed as a path the caller passed so its row is not read as a
+                // dependency of the other seeds. Ranking metrics stay in JSON;
+                // rows already come in rank order. Fragments the links carry
+                // follow in brackets; a spelling that differs only by relative
+                // path is left to JSON, since nearly every link from a
+                // subdirectory would carry one.
                 for i in &impacted {
-                    let seed = if i.seed { ", seed" } else { "" };
+                    let seed = if i.seed { ", also passed in" } else { "" };
                     for edge in &i.edges {
                         let source = format!(
                             "{}{}",
@@ -1968,11 +2040,7 @@ fn run_impact(
                         } else {
                             format!("{target} ← {source}{written}")
                         };
-                        writeln!(
-                            text,
-                            "{row} (depth {}, radius {}{seed})",
-                            i.depth, i.impact_radius
-                        )?;
+                        writeln!(text, "{row} (depth {}{seed})", i.depth)?;
                     }
                 }
             }
