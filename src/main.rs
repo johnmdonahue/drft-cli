@@ -1240,16 +1240,18 @@ fn impact_seeds(
     Ok(seeds)
 }
 
-/// Name each seed no configured graph parses, when the graph holds other files
-/// no graph parses. Links written in those files cannot appear in the result,
-/// so a short or empty list would read as complete when it is not. A parsed
-/// seed stays quiet: its dependents are usually files of its own kind, which a
-/// graph reads. So does a graph whose other files are all parsed, since nothing
-/// unseen remains to link the seed.
+/// Name each seed no configured graph parses whose result has links drft cannot
+/// see, so a short or empty list is not read as complete. Walking inbound, those
+/// are links written in the other files no graph parses, other seeds included,
+/// since passing a file does not make drft read it; a graph whose other files
+/// are all parsed has none, and stays quiet. Walking outbound, they are the
+/// links written in the seed itself. A parsed seed stays quiet: its dependents
+/// are usually files of its own kind, which a graph reads.
 fn hint_unparsed_seeds(
     composed: &drft::model::Graph,
     config: &Config,
     seeds: &[String],
+    direction: impact::Direction,
     hints: &mut Hints,
 ) -> Result<()> {
     let globs = config
@@ -1277,45 +1279,53 @@ fn hint_unparsed_seeds(
     if unparsed_seeds.is_empty() {
         return Ok(());
     }
-    let others: Vec<&String> = composed
+    let unparsed: Vec<&String> = composed
         .nodes
         .iter()
-        .filter(|(path, node)| {
-            node.fs_type() == Some("file") && !seeds.contains(path) && !parsed(path)
-        })
+        .filter(|(path, node)| node.fs_type() == Some("file") && !parsed(path))
         .map(|(path, _)| path)
         .collect();
-    if others.is_empty() {
-        return Ok(());
-    }
+    let inbound = direction != impact::Direction::Outbound;
+    let outbound = direction != impact::Direction::Inbound;
     // Name the first few, so a small set needs no second command to find; a
     // large one is searched as a tree anyway.
     const NAMED: usize = 5;
-    let count = others.len();
-    let files = if count == 1 { "file" } else { "files" };
-    let mut names = others
-        .iter()
-        .take(NAMED)
-        .map(|path| path.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if count > NAMED {
-        write!(names, ", and {} more", count - NAMED)?;
-    }
-    // One hint per seed, so each carries its path as the locus; the advice is
-    // shared, so only the first carries it.
-    for (i, seed) in unparsed_seeds.into_iter().enumerate() {
-        let mut hint = Hint::new(
-            "unparsed-seed",
-            format!(
-                "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
-            ),
-        )
-        .at(seed.as_str());
-        if i == 0 {
-            hint = hint.with_next(
-                "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match",
-            );
+    const SEARCH_OTHERS: &str = "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match";
+    const READ_SEED: &str = "read the file for its references directly; drft sees links only in files a graph's `files` globs match";
+    // One hint per seed, so each carries its path as the locus. Each piece of
+    // advice is shared, so only the first hint giving it carries it.
+    let mut advised: Vec<&str> = Vec::new();
+    for seed in unparsed_seeds {
+        let others: Vec<&str> = unparsed
+            .iter()
+            .filter(|path| **path != seed)
+            .map(|path| path.as_str())
+            .collect();
+        let (message, next) = if inbound && !others.is_empty() {
+            let count = others.len();
+            let files = if count == 1 { "file" } else { "files" };
+            let mut names = others[..count.min(NAMED)].join(", ");
+            if count > NAMED {
+                write!(names, ", and {} more", count - NAMED)?;
+            }
+            (
+                format!(
+                    "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
+                ),
+                SEARCH_OTHERS,
+            )
+        } else if outbound && composed.nodes.contains_key(seed.as_str()) {
+            (
+                "no configured graph parses this file, so links written in it cannot appear in this result".to_string(),
+                READ_SEED,
+            )
+        } else {
+            continue;
+        };
+        let mut hint = Hint::new("unparsed-seed", message).at(seed.as_str());
+        if !advised.contains(&next) {
+            advised.push(next);
+            hint = hint.with_next(next);
         }
         hints.push(hint);
     }
@@ -1939,13 +1949,13 @@ fn run_impact(
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
 
     let seeds = impact_seeds(&composed, graph_root, paths, hints)?;
-    hint_unparsed_seeds(&composed, config, &seeds, hints)?;
 
     let dir = match direction {
         Direction::Inbound => impact::Direction::Inbound,
         Direction::Outbound => impact::Direction::Outbound,
         Direction::Both => impact::Direction::Both,
     };
+    hint_unparsed_seeds(&composed, config, &seeds, dir, hints)?;
     let impacted = impact::compute(&composed, &seeds, dir, depth.max_hops());
 
     let has_construction_findings =

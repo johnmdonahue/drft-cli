@@ -641,6 +641,54 @@ fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
     );
 }
 
+/// Passing a file does not make drft read it, so another unparsed seed is still a
+/// file whose links cannot appear, and each names the other. Walking outbound, an
+/// unparsed seed's own links are what is missing, whatever else is parsed.
+#[test]
+fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
+    let dir = working_set();
+    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+    fs::write(dir.path().join("main.rs"), "fn main() { lib::f() }\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = drft_bin()
+            .args(["-C", dir.path().to_str().unwrap(), "impact"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let both = run(&["lib.rs", "main.rs"]);
+    assert!(
+        both.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file or 1 other file in the graph (main.rs), so"),
+        "{both}"
+    );
+    assert!(
+        both.contains("hint[unparsed-seed]: main.rs (no configured graph parses this file or 1 other file in the graph (lib.rs), so"),
+        "{both}"
+    );
+    // Outbound, the other unparsed files hold no link the walk would follow.
+    let beside = run(&["lib.rs", "--direction", "outbound"]);
+    assert!(
+        beside.contains("links written in it cannot appear"),
+        "{beside}"
+    );
+    assert!(!beside.contains("(main.rs)"), "{beside}");
+    fs::remove_file(dir.path().join("main.rs")).unwrap();
+    let outbound = run(&["lib.rs", "--direction", "outbound"]);
+    assert!(
+        outbound.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file, so links written in it cannot appear"),
+        "{outbound}"
+    );
+    assert!(outbound.contains("next: read the file"), "{outbound}");
+    let inbound = run(&["lib.rs"]);
+    assert!(!inbound.contains("unparsed-seed"), "{inbound}");
+    // A deleted seed has no links of its own left to miss.
+    fs::write(dir.path().join("doc.md"), "[old](old.rs)\n").unwrap();
+    let deleted = run(&["old.rs", "--direction", "outbound"]);
+    assert!(!deleted.contains("unparsed-seed"), "{deleted}");
+}
+
 /// The hint stays quiet for a parsed seed, and for an unparsed seed when every
 /// other file in the graph is parsed, since nothing unseen remains to link it.
 #[test]
