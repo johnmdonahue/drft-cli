@@ -346,3 +346,203 @@ fn impact_ambiguous_suffix_lists_matches() {
         "expected both matches listed, not a single guess, got: {stderr}"
     );
 }
+
+/// Run `drft impact` with `args`, feeding `stdin`, and return (exit code,
+/// stdout, stderr).
+fn impact_with_stdin(
+    root: &std::path::Path,
+    args: &[&str],
+    stdin: &[u8],
+) -> (Option<i32>, String, String) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = drft_bin()
+        .args(["-C", root.to_str().unwrap()])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// The working set an agent hands over: `doc.md` links `src.md` and `a.md`,
+/// `other.md` links `doc.md` and the deleted `gone.md`.
+fn working_set() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        common::config_path(dir.path()),
+        "[graphs.markdown]\nparser = \"markdown\"\nfiles = [\"**/*.md\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("doc.md"),
+        "# Doc\n\n[src](src.md)\n\n[a](./a.md#usage)\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("src.md"), "# Src\n").unwrap();
+    fs::write(dir.path().join("a.md"), "# A\n\n## Usage\n").unwrap();
+    fs::write(
+        dir.path().join("other.md"),
+        "see [doc](doc.md)\n\n[gone](gone.md)\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn impact_json(root: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let output = drft_bin()
+        .args(["-C", root.to_str().unwrap(), "--format", "json", "impact"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn entry<'a>(v: &'a serde_json::Value, node: &str) -> &'a serde_json::Value {
+    v["impacted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["node"] == node)
+        .unwrap_or_else(|| panic!("{node} not impacted: {v}"))
+}
+
+/// A file the caller changed that links another changed file still has to be
+/// checked against it, so it is reported, marked as a seed.
+#[test]
+fn a_seed_linking_another_seed_is_reported_as_a_seed() {
+    let dir = working_set();
+    let v = impact_json(dir.path(), &["src.md", "doc.md"]);
+    let doc = entry(&v, "doc.md");
+    assert_eq!(doc["seed"], true);
+    assert_eq!(doc["depth"], 1);
+    assert_eq!(doc["edges"][0]["target"], "src.md");
+    assert_eq!(entry(&v, "other.md")["seed"], false);
+}
+
+/// A dependent linking two changed files names both, each with its link as
+/// written.
+#[test]
+fn a_dependent_of_two_seeds_names_every_link() {
+    let dir = working_set();
+    let v = impact_json(dir.path(), &["src.md", "a.md"]);
+    assert_eq!(v["total"], 1);
+    let edges = &entry(&v, "doc.md")["edges"];
+    assert_eq!(
+        edges,
+        &serde_json::json!([
+            { "source": "doc.md", "target": "a.md", "links": [{ "line": 5, "written": "./a.md#usage" }] },
+            { "source": "doc.md", "target": "src.md", "links": [{ "line": 3, "written": "src.md" }] }
+        ])
+    );
+}
+
+/// A deleted file still linked from the graph is a seed: the files linking it
+/// are its dependents, and the dangling link is reported beside them.
+#[test]
+fn a_deleted_path_seeds_the_files_still_linking_it() {
+    let dir = working_set();
+    let output = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "gone.md"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("other.md:3 → gone.md (depth 1, radius 0)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("warn[unresolved-edge]: other.md:3 → gone.md"),
+        "{stdout}"
+    );
+}
+
+/// A rename passed as both paths: the old one seeds the files still linking it,
+/// and the new one is accepted with nothing linking it yet.
+#[test]
+fn a_rename_passed_as_both_paths_reports_the_stale_link() {
+    let dir = working_set();
+    fs::rename(dir.path().join("src.md"), dir.path().join("source.md")).unwrap();
+    let v = impact_json(dir.path(), &["src.md", "source.md"]);
+    assert_eq!(v["seeds"], serde_json::json!(["src.md", "source.md"]));
+    assert_eq!(entry(&v, "doc.md")["edges"][0]["target"], "src.md");
+}
+
+/// `-` reads newline- or NUL-separated paths from stdin, so another tool's list
+/// composes. A listed path outside the graph is skipped and named in a hint; an
+/// argument with the same problem still exits 2.
+#[test]
+fn stdin_paths_compose_and_unmatched_ones_are_hinted() {
+    let dir = working_set();
+    fs::write(dir.path().join("my notes.md"), "[src](src.md)\n").unwrap();
+    for input in [
+        &b"not/here.md\n\nsrc.md\r\n"[..],
+        &b"src.md\0not/here.md\0"[..],
+    ] {
+        let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], input);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("doc.md:3 → src.md"), "{stdout}");
+        assert!(stdout.contains("my notes.md:1 → src.md"), "{stdout}");
+        assert!(
+            stderr.contains("hint[unmatched-stdin-paths]") && stderr.contains("not/here.md"),
+            "{stderr}"
+        );
+    }
+    let (code, _, stderr) =
+        impact_with_stdin(dir.path(), &["impact", "-", "not/here.md"], b"src.md\n");
+    assert_eq!(
+        code,
+        Some(2),
+        "an argument keeps the exact-path contract: {stderr}"
+    );
+
+    let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"my notes.md\n");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("no dependents found"), "{stdout}");
+    assert!(
+        !stderr.contains("unmatched-stdin-paths"),
+        "a path with a space matches: {stderr}"
+    );
+}
+
+/// An empty list reads as no dependents, which is also what a failed upstream
+/// command produces, so it says so.
+#[test]
+fn empty_stdin_is_hinted() {
+    let dir = working_set();
+    let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"");
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("no dependents found"), "{stdout}");
+    assert!(stderr.contains("hint[no-stdin-paths]"), "{stderr}");
+}
+
+/// A non-UTF-8 filename becomes a lossy node key in the walk, and the same bytes
+/// on stdin must find it. Linux only: APFS refuses such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_non_utf8_stdin_path_matches_its_node() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = working_set();
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.md");
+    fs::write(dir.path().join(name), "[src](src.md)\n").unwrap();
+    let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"src.md\n");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("bad\u{FFFD}.md:1 → src.md"), "{stdout}");
+    let (code, _, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"bad\xff.md\n");
+    assert_eq!(code, Some(0));
+    assert!(!stderr.contains("unmatched-stdin-paths"), "{stderr}");
+}

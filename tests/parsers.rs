@@ -1281,10 +1281,10 @@ fn a_markdown_link_value_is_diagnosed_rather_than_unwrapped() {
     );
 }
 
-/// `drft impact` renders a record per line, and both halves of it come from the
+/// `drft impact` renders a record per line, and both ends of it come from the
 /// graph. Escaping one and not the other split a record across two lines, the
-/// first carrying no `(via …, depth …, radius …)` suffix — the failure the
-/// escaping exists to prevent, reached through a declared frontmatter value.
+/// first carrying no `(depth …, radius …)` suffix — the failure the escaping
+/// exists to prevent, reached through a declared frontmatter value.
 #[test]
 fn an_impact_record_carrying_a_newline_stays_on_one_line() {
     let dir = TempDir::new().unwrap();
@@ -1313,10 +1313,9 @@ fn an_impact_record_carrying_a_newline_stays_on_one_line() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<_> = stdout.lines().collect();
     assert_eq!(lines.len(), 2, "one traversal and one diagnostic: {stdout}");
-    assert!(
-        lines[0].contains("(via doc.md, depth 1, radius 1)"),
-        "{}",
-        lines[0]
+    assert_eq!(
+        lines[0],
+        "doc.md:3 → first line\\nsecond line (depth 1, radius 1)"
     );
     assert_eq!(
         lines[1],
@@ -1328,13 +1327,12 @@ fn an_impact_record_carrying_a_newline_stays_on_one_line() {
     );
 }
 
-/// Both halves of an impact record come from the graph, and the second half is
-/// only reachable at depth two: a chain whose middle hop is a file whose *name*
-/// carries a newline. A markdown link cannot spell that, so the seed declares it
-/// as a frontmatter value — which this change made possible. Escaping the
-/// location and not the via left this record split.
+/// Both ends of an impact record come from the graph, and at depth two the
+/// source is a file whose *name* carries a newline. A markdown link cannot spell
+/// that, so the seed declares it as a frontmatter value. Escaping the target and
+/// not the source left this record split.
 #[test]
-fn an_impact_record_escapes_the_via_as_well_as_the_location() {
+fn an_impact_record_escapes_both_of_its_ends() {
     let dir = TempDir::new().unwrap();
     fs::write(
         common::config_path(dir.path()),
@@ -1365,13 +1363,13 @@ fn an_impact_record_escapes_the_via_as_well_as_the_location() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
         assert!(
-            line.contains("(via ") && line.contains("depth "),
+            line.contains(" → ") && line.contains("(depth "),
             "every record carries its whole suffix: {line:?}"
         );
     }
     assert!(
-        stdout.contains("via we\\nird.md"),
-        "the via is escaped, not emitted raw: {stdout}"
+        stdout.contains("we\\nird.md:1 → target.md (depth 2"),
+        "the source is escaped, not emitted raw: {stdout}"
     );
 }
 

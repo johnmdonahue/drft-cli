@@ -68,6 +68,8 @@ All commands accept `--format json`; `init` emits no success document. Run `drft
 
 `drft impact` reports the files that name the seed **directly** — one hop. That is the question an edit asks: each hit is a promise someone wrote down, so it lands a specific thing to check. Every result also carries a `radius`, the count of nodes reachable behind it, so a wider set is reported without being enumerated. Widen with `--depth <n>` when a hit turns out to restate the change, or `--depth all` for the full reachable set — what a rename sweep wants.
 
+Pass every file you changed. Each hit names every link to check, with its line and the destination as written, including links between the files you passed in, so a changed file that cites another changed file is reported too. A deleted file that other files still link is accepted. `-` reads the paths from stdin, so another tool's list composes: `git diff --name-only --relative <rev> | drft impact -`.
+
 ## Configuration
 
 `.drft/config.toml` under the project root:

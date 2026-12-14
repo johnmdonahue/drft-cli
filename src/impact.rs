@@ -1,27 +1,27 @@
 //! `drft impact`: list the nodes transitively affected by a change to the seed
-//! nodes, as a flat, instruction-bearing list sorted by review priority. The
-//! ranking metrics (`impact_radius`, `betweenness`) are computed inline over the
-//! composed graph — there is no separate analyses layer.
+//! paths, as a flat, instruction-bearing list sorted by review priority. Each
+//! entry carries every edge that connects it to what reached it, so a node
+//! linking two changed files names both. The ranking metrics (`impact_radius`,
+//! `betweenness`) are computed inline over the composed graph — there is no
+//! separate analyses layer.
 //!
-//! Traversal is cycle-safe (a visited set), so a dependency cycle resolves
+//! A seed is a node or a path that current edges still point at, such as a
+//! deleted file: the files linking it are its dependents. A seed linked from
+//! another seed is reported too, because a caller that changed both still has to
+//! check one against the other.
+//!
+//! Traversal is cycle-safe (a distance map), so a dependency cycle resolves
 //! without looping.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::model::Graph;
+use crate::model::{Edge, Graph};
 
-/// A neighbor reached across an edge, carrying that edge's source line numbers
-/// (the `lines` metadata, unioned across parsers) when present.
-struct Neighbor<'a> {
-    node: &'a str,
-    lines: Vec<usize>,
-}
-
-/// Adjacency: a path mapped to the neighbors it connects to.
-type Adjacency<'a> = HashMap<&'a str, Vec<Neighbor<'a>>>;
+/// Adjacency: a path mapped to the edges that touch it on one side.
+type Adjacency<'a> = HashMap<&'a str, Vec<&'a Edge>>;
 
 /// Render line numbers as a `:n,m` suffix, or empty when there are none.
-fn lines_suffix(lines: &[usize]) -> String {
+pub fn lines_suffix(lines: &[usize]) -> String {
     if lines.is_empty() {
         return String::new();
     }
@@ -42,33 +42,87 @@ pub enum Direction {
     Both,
 }
 
-/// One impacted node with its causal chain and ranking metrics.
+/// One edge connecting an impacted node to a node one hop nearer the seeds: the
+/// relationship to check. Its links all live in `source`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ImpactEdge {
+    pub source: String,
+    pub target: String,
+    /// Each place `source` links `target`, in line order.
+    pub links: Vec<ImpactLink>,
+}
+
+/// One link as the author wrote it, so a reader can find and judge it without
+/// opening the file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct ImpactLink {
+    /// The line in `source`, when the parser located one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// The destination as written, fragment included: `./setup.md#install`,
+    /// where the resolved target is `setup.md`.
+    pub written: String,
+}
+
+impl ImpactEdge {
+    fn from_edge(edge: &Edge) -> Self {
+        let mut links: Vec<ImpactLink> = edge
+            .occurrences()
+            .map(|occurrence| {
+                let text = |key: &str| occurrence.get(key).and_then(serde_json::Value::as_str);
+                // `link` is the resolved target plus its fragment; `raw` is the
+                // spelling, present only where resolution moved the path.
+                let fragment = text("link")
+                    .and_then(|link| link.strip_prefix(edge.target.as_str()))
+                    .unwrap_or("");
+                let base = text("raw").unwrap_or(edge.target.as_str());
+                ImpactLink {
+                    line: occurrence
+                        .get("line")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|line| line as usize),
+                    written: format!("{base}{fragment}"),
+                }
+            })
+            .collect();
+        links.sort();
+        links.dedup();
+        ImpactEdge {
+            source: edge.source.clone(),
+            target: edge.target.clone(),
+            links,
+        }
+    }
+
+    /// The located lines, sorted and deduped.
+    pub fn lines(&self) -> Vec<usize> {
+        let mut lines: Vec<usize> = self.links.iter().filter_map(|link| link.line).collect();
+        lines.dedup();
+        lines
+    }
+}
+
+/// One impacted node with the edges that reached it and its ranking metrics.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Impacted {
     pub node: String,
-    /// The neighbor through which this node was reached.
-    pub via: String,
+    /// Hops from the nearest other seed. A seed linked from or to another seed
+    /// is at depth 1.
     pub depth: usize,
+    /// Whether this node is itself one of the seeds.
+    pub seed: bool,
     /// Count of nodes that transitively depend on this node.
     pub impact_radius: usize,
     /// Betweenness centrality of this node in the whole graph.
     pub betweenness: f64,
-    /// Source line(s) in `node` where it links `via`. Populated for inbound
-    /// (review) results — the line(s) most likely to need updating. Empty for
-    /// outbound, where the link lives in `via`, not in `node`.
-    pub lines: Vec<usize>,
+    /// Every edge, in the traversed direction, between this node and a node at
+    /// `depth - 1`.
+    pub edges: Vec<ImpactEdge>,
     pub fix: String,
 }
 
-impl Impacted {
-    /// The node path annotated with its link line(s), e.g. `README.md:42`.
-    pub fn location(&self) -> String {
-        format!("{}{}", self.node, lines_suffix(&self.lines))
-    }
-}
-
-/// Compute the impacted set for `seeds`. Seeds must be node paths present in
-/// `graph`; unknown seeds are skipped.
+/// Compute the impacted set for `seeds`. A seed is a node or a path some edge
+/// targets; anything else is skipped.
 pub fn compute(
     graph: &Graph,
     seeds: &[String],
@@ -77,65 +131,97 @@ pub fn compute(
 ) -> Vec<Impacted> {
     let (forward, reverse) = adjacency(graph);
     let betweenness = betweenness(graph);
+    let inbound = matches!(direction, Direction::Inbound | Direction::Both);
+    let outbound = matches!(direction, Direction::Outbound | Direction::Both);
 
-    let mut visited: HashSet<&str> = HashSet::new();
-    let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
-
-    for seed in seeds {
-        if let Some((key, _)) = graph.nodes.get_key_value(seed) {
-            let seed = key.as_str();
-            if visited.insert(seed) {
-                queue.push_back((seed, 0));
+    // Each edge at `node` paired with the node at its other end. With `away`,
+    // the edges lead outward along the traversal — inbound to the files linking
+    // `node`, outbound to the files it links. Without it, they lead back toward
+    // the seeds.
+    let ends = |node: &str, away: bool| -> Vec<(&Edge, &str)> {
+        let mut out = Vec::new();
+        if inbound {
+            let side = if away { &reverse } else { &forward };
+            for edge in side.get(node).into_iter().flatten() {
+                let other = if away { &edge.source } else { &edge.target };
+                out.push((*edge, other.as_str()));
             }
+        }
+        if outbound {
+            let side = if away { &forward } else { &reverse };
+            for edge in side.get(node).into_iter().flatten() {
+                let other = if away { &edge.target } else { &edge.source };
+                out.push((*edge, other.as_str()));
+            }
+        }
+        out
+    };
+
+    let mut distance: HashMap<&str, usize> = HashMap::new();
+    let mut seed_set: HashSet<&str> = HashSet::new();
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    for seed in seeds {
+        let Some(seed) = graph
+            .nodes
+            .get_key_value(seed)
+            .map(|(key, _)| key.as_str())
+            .or_else(|| reverse.get_key_value(seed.as_str()).map(|(key, _)| *key))
+        else {
+            continue;
+        };
+        if seed_set.insert(seed) {
+            distance.insert(seed, 0);
+            queue.push_back(seed);
         }
     }
 
-    // (node, via, depth, lines-in-node)
-    let mut reached: Vec<(&str, &str, usize, Vec<usize>)> = Vec::new();
-
-    while let Some((node, depth)) = queue.pop_front() {
+    while let Some(node) = queue.pop_front() {
+        let depth = distance[node];
         if max_depth.is_some_and(|max| depth >= max) {
             continue;
         }
-        // Reverse neighbors are dependents: the reached node holds the link, so
-        // its lines are actionable. Forward neighbors are dependencies: the link
-        // lives in `node`, not in the reached node, so no lines attach.
-        let mut neighbors: Vec<(&str, Vec<usize>)> = Vec::new();
-        if matches!(direction, Direction::Inbound | Direction::Both) {
-            for n in reverse.get(node).into_iter().flatten() {
-                neighbors.push((n.node, n.lines.clone()));
-            }
-        }
-        if matches!(direction, Direction::Outbound | Direction::Both) {
-            for n in forward.get(node).into_iter().flatten() {
-                neighbors.push((n.node, Vec::new()));
-            }
-        }
-        for (next, lines) in neighbors {
-            if visited.insert(next) {
-                reached.push((next, node, depth + 1, lines));
-                queue.push_back((next, depth + 1));
+        for (_, next) in ends(node, true) {
+            if !distance.contains_key(next) {
+                distance.insert(next, depth + 1);
+                queue.push_back(next);
             }
         }
     }
 
-    let mut impacted: Vec<Impacted> = reached
-        .into_iter()
-        .map(|(node, via, depth, lines)| {
-            let locator = lines_suffix(&lines);
-            Impacted {
-                node: node.to_string(),
-                via: via.to_string(),
-                depth,
-                impact_radius: reverse_reach_count(&reverse, node),
-                betweenness: betweenness.get(node).copied().unwrap_or(0.0),
-                lines,
-                fix: format!(
-                    "{via} may change — review {node}{locator} to ensure it still accurately reflects {via}"
-                ),
+    // A non-seed is reported at its distance. A seed is reported at depth 1 when
+    // another seed reaches it in one hop. Either way its edges are the ones to
+    // nodes one hop nearer: for a seed, the other seeds.
+    let mut impacted: Vec<Impacted> = Vec::new();
+    for (&node, &dist) in &distance {
+        let seed = seed_set.contains(node);
+        let depth = if seed { 1 } else { dist };
+        let mut edges: Vec<ImpactEdge> = Vec::new();
+        for (edge, other) in ends(node, false) {
+            let nearer = if seed {
+                other != node && seed_set.contains(other)
+            } else {
+                distance.get(other) == Some(&(depth - 1))
+            };
+            if nearer {
+                edges.push(ImpactEdge::from_edge(edge));
             }
-        })
-        .collect();
+        }
+        if edges.is_empty() {
+            continue;
+        }
+        edges.sort_by(|a, b| (&a.source, &a.target).cmp(&(&b.source, &b.target)));
+        edges.dedup();
+        let fix = fix(node, &edges);
+        impacted.push(Impacted {
+            node: node.to_string(),
+            depth,
+            seed,
+            impact_radius: reverse_reach_count(&reverse, node),
+            betweenness: betweenness.get(node).copied().unwrap_or(0.0),
+            edges,
+            fix,
+        });
+    }
 
     // Review priority: high impact_radius at shallow depth first, then betweenness.
     impacted.sort_by(|a, b| {
@@ -146,6 +232,41 @@ pub fn compute(
             .then_with(|| a.node.cmp(&b.node))
     });
     impacted
+}
+
+/// The review instruction for one impacted node, stated as what it links and
+/// what links it, never as who changed what.
+fn fix(node: &str, edges: &[ImpactEdge]) -> String {
+    let mut parts = Vec::new();
+    let mut lines: Vec<usize> = Vec::new();
+    let mut targets: Vec<&str> = Vec::new();
+    let mut sources: Vec<&str> = Vec::new();
+    for edge in edges {
+        if edge.source == node {
+            targets.push(&edge.target);
+            lines.extend(edge.lines());
+        } else {
+            sources.push(&edge.source);
+        }
+    }
+    lines.sort_unstable();
+    lines.dedup();
+    if !targets.is_empty() {
+        parts.push(format!(
+            "{} may change — review {node}{} to ensure it still accurately reflects {}",
+            targets.join(", "),
+            lines_suffix(&lines),
+            if targets.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    if !sources.is_empty() {
+        parts.push(format!(
+            "{} {} {node} — review {node} if a change there relies on what it says",
+            sources.join(", "),
+            if sources.len() == 1 { "links" } else { "link" }
+        ));
+    }
+    parts.join("; ")
 }
 
 /// Findings qualifying this graph read and the edges inspected by this traversal.
@@ -167,7 +288,6 @@ pub fn diagnostics(
     // existing multi-source traversal supplies shortest distances for all others.
     let frontier: HashSet<&str> = seeds
         .iter()
-        .filter(|seed| graph.nodes.contains_key(*seed))
         .map(|seed| (seed.as_str(), 0))
         .chain(impacted.iter().map(|item| (item.node.as_str(), item.depth)))
         .filter(|(_, depth)| max_depth.is_none_or(|max| *depth < max))
@@ -216,21 +336,8 @@ fn adjacency(graph: &Graph) -> (Adjacency<'_>, Adjacency<'_>) {
     let mut forward: Adjacency = HashMap::new();
     let mut reverse: Adjacency = HashMap::new();
     for edge in &graph.edges {
-        let lines = edge.lines();
-        forward
-            .entry(edge.source.as_str())
-            .or_default()
-            .push(Neighbor {
-                node: edge.target.as_str(),
-                lines: lines.clone(),
-            });
-        reverse
-            .entry(edge.target.as_str())
-            .or_default()
-            .push(Neighbor {
-                node: edge.source.as_str(),
-                lines,
-            });
+        forward.entry(edge.source.as_str()).or_default().push(edge);
+        reverse.entry(edge.target.as_str()).or_default().push(edge);
     }
     (forward, reverse)
 }
@@ -244,8 +351,8 @@ fn reverse_reach_count(reverse: &Adjacency, node: &str) -> usize {
     queue.push_back(node);
     let mut count = 0;
     while let Some(current) = queue.pop_front() {
-        for neighbor in reverse.get(current).into_iter().flatten() {
-            let dependent = neighbor.node;
+        for edge in reverse.get(current).into_iter().flatten() {
+            let dependent = edge.source.as_str();
             if visited.insert(dependent) {
                 count += 1;
                 queue.push_back(dependent);
@@ -370,9 +477,74 @@ mod tests {
         assert!(nodes.contains(&"a.md"));
         let b = impacted.iter().find(|i| i.node == "b.md").unwrap();
         assert_eq!(b.depth, 1);
-        assert_eq!(b.via, "c.md");
+        assert_eq!(targets(b), vec!["c.md"]);
         let a = impacted.iter().find(|i| i.node == "a.md").unwrap();
         assert_eq!(a.depth, 2);
+        assert_eq!(targets(a), vec!["b.md"], "reached through b, not c");
+    }
+
+    fn targets(item: &Impacted) -> Vec<&str> {
+        item.edges.iter().map(|e| e.target.as_str()).collect()
+    }
+
+    #[test]
+    fn a_dependent_of_two_seeds_names_both() {
+        // doc links a and b. One `via` used to name only one of them.
+        let graph = graph_from(&[("doc.md", "a.md"), ("doc.md", "b.md")]);
+        let impacted = compute(
+            &graph,
+            &["a.md".into(), "b.md".into()],
+            Direction::Inbound,
+            None,
+        );
+        assert_eq!(impacted.len(), 1);
+        assert_eq!(targets(&impacted[0]), vec!["a.md", "b.md"]);
+        assert!(!impacted[0].seed);
+        assert!(
+            impacted[0].fix.starts_with("a.md, b.md may change"),
+            "{}",
+            impacted[0].fix
+        );
+    }
+
+    #[test]
+    fn a_seed_linking_another_seed_is_reported() {
+        // The caller changed doc and src, and doc links src: doc still has to be
+        // checked against src. Seeds used to be excluded from the result.
+        let graph = graph_from(&[("doc.md", "src.md"), ("other.md", "doc.md")]);
+        let impacted = compute(
+            &graph,
+            &["src.md".into(), "doc.md".into()],
+            Direction::Inbound,
+            None,
+        );
+        let doc = impacted.iter().find(|i| i.node == "doc.md").unwrap();
+        assert!(doc.seed);
+        assert_eq!(doc.depth, 1);
+        assert_eq!(targets(doc), vec!["src.md"]);
+        let other = impacted.iter().find(|i| i.node == "other.md").unwrap();
+        assert!(!other.seed);
+        assert_eq!(other.depth, 1, "one hop from the seed doc.md");
+        assert!(
+            !impacted.iter().any(|i| i.node == "src.md"),
+            "src.md links no seed, so it is not a dependent"
+        );
+    }
+
+    #[test]
+    fn a_seed_with_no_node_reaches_the_files_still_linking_it() {
+        // gone.md was deleted; doc.md still links it.
+        let mut fs = Graph::labeled("fs");
+        fs.set_node("doc.md", fs_node());
+        fs.add_edge(Edge::new("doc.md", "gone.md"));
+        let graph = compose(&GraphSet::new(vec![fs]));
+        let impacted = compute(&graph, &["gone.md".into()], Direction::Inbound, None);
+        assert_eq!(impacted_nodes(&impacted), vec!["doc.md"]);
+        assert_eq!(targets(&impacted[0]), vec!["gone.md"]);
+        assert!(
+            compute(&graph, &["never.md".into()], Direction::Inbound, None).is_empty(),
+            "a path nothing links and no node holds is no seed"
+        );
     }
 
     #[test]
@@ -391,19 +563,52 @@ mod tests {
 
         let inbound = compute(&g, &["dep.md".into()], Direction::Inbound, None);
         let d = inbound.iter().find(|i| i.node == "dependent.md").unwrap();
-        assert_eq!(d.lines, vec![12, 49], "sorted, deduped");
-        assert_eq!(d.location(), "dependent.md:12,49");
+        assert_eq!(d.edges[0].lines(), vec![12, 49], "sorted, deduped");
         assert!(
             d.fix.contains("review dependent.md:12,49"),
             "got: {}",
             d.fix
         );
 
-        // Outbound lists the dependency; the link lives in the seed, not here, so
-        // no lines attach.
+        // Outbound lists the dependency. The edge still names the seed as its
+        // source, so the lines stay attached to the file that holds the link.
         let outbound = compute(&g, &["dependent.md".into()], Direction::Outbound, None);
         let dep = outbound.iter().find(|i| i.node == "dep.md").unwrap();
-        assert!(dep.lines.is_empty());
+        assert_eq!(dep.edges[0].source, "dependent.md");
+        assert_eq!(dep.edges[0].lines(), vec![12, 49]);
+        assert!(
+            dep.fix.starts_with("dependent.md links dep.md"),
+            "got: {}",
+            dep.fix
+        );
+    }
+
+    #[test]
+    fn a_link_is_reported_as_written() {
+        // The author wrote `./dep.md#usage` on line 3 and `dep.md` on line 8; the
+        // edge resolves both to `dep.md`.
+        let mut g = Graph::labeled("composed");
+        g.set_node("dependent.md", fs_node());
+        g.set_node("dep.md", fs_node());
+        let mut meta = Metadata::new();
+        meta.insert(
+            "@markdown".into(),
+            json!({ "occurrences": [
+                { "line": 3, "link": "dep.md#usage", "raw": "./dep.md" },
+                { "line": 8 }
+            ] }),
+        );
+        g.add_edge(Edge::with_metadata("dependent.md", "dep.md", meta));
+        let impacted = compute(&g, &["dep.md".into()], Direction::Inbound, None);
+        let written: Vec<(Option<usize>, &str)> = impacted[0].edges[0]
+            .links
+            .iter()
+            .map(|l| (l.line, l.written.as_str()))
+            .collect();
+        assert_eq!(
+            written,
+            vec![(Some(3), "./dep.md#usage"), (Some(8), "dep.md")]
+        );
     }
 
     #[test]
@@ -412,7 +617,11 @@ mod tests {
         let graph = graph_from(&[("a.md", "b.md"), ("b.md", "c.md"), ("c.md", "a.md")]);
         let impacted = compute(&graph, &["a.md".into()], Direction::Inbound, None);
         let nodes = impacted_nodes(&impacted);
-        assert_eq!(nodes.len(), 2, "seed excluded, others reached once");
+        assert_eq!(
+            nodes.len(),
+            2,
+            "the lone seed is reached once, never reported"
+        );
         assert!(nodes.contains(&"b.md") && nodes.contains(&"c.md"));
     }
 

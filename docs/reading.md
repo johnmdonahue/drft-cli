@@ -24,7 +24,11 @@ These are projections, not traversals. `drft impact` walks the graph transitivel
 
 ## Impact and missing connections
 
-`drft impact <path>...` traverses the current graph from exact seed paths. Its default inbound direction finds dependents; `--direction outbound` finds dependencies, and `--direction both` follows either direction. `--depth` bounds the hops, with `--depth all` traversing the full reachable set. Seeds must exist in the current graph, even when the lockfile remembers a removed file.
+`drft impact <path>...` traverses the current graph from exact seed paths. Its default inbound direction finds dependents; `--direction outbound` finds dependencies, and `--direction both` follows either direction. `--depth` bounds the hops, with `--depth all` traversing the full reachable set.
+
+A seed is a node, or a path that current edges still target, such as a deleted file: the files still linking it are its dependents. A path that is neither exits 2, with a suggestion when one matches. Pass `-` to read seed paths from stdin, one per line or NUL-separated, resolved against the start directory as arguments are. A listed path that is not a seed is skipped and named in the `unmatched-stdin-paths` hint, because such lists usually come from another tool, such as `git diff --name-only --relative <rev>`, and name files outside the graph. An empty list raises `no-stdin-paths`.
+
+Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node linking two seeds therefore names both. A seed that links another seed is reported too, at depth 1 and marked `seed`, because a caller that changed both still has to check one against the other. Each edge lists its links: the line in the source file and the destination as written there, fragment included.
 
 Impact carries diagnostics that qualify the answer:
 
@@ -34,7 +38,7 @@ Impact carries diagnostics that qualify the answer:
 
 Configured severities and subject ignores apply as they do in `check`. Impact omits `stale-node`, `stale-edge`, `new-edge`, `detached-node`, `unlocked-node`, and `no-baseline`. A missing or empty baseline is quiet; an unparseable baseline carries the `unparseable-lock` hint. Impact reads the lockfile without updating it.
 
-JSON returns `{seeds, total, impacted, diagnostics, hints}`, with `diagnostics` always present and `total` counting impacted nodes only. Text appends ordinary findings after the traversal. When diagnostics accompany an empty traversal, its message says `in the current graph`. Displayed construction findings also add `graph read has diagnostics; dependency coverage may be incomplete`.
+JSON returns `{seeds, total, impacted, diagnostics, hints}`, with `diagnostics` always present and `total` counting impacted nodes only. Each `impacted` entry is `{node, depth, seed, impact_radius, betweenness, edges, fix}`, and each edge is `{source, target, links}` with links `{line?, written}`. Text prints one line per edge, `source:lines → target (depth d, radius r)`, adding `seed` for a seed. Text appends ordinary findings after the traversal. When diagnostics accompany an empty traversal, its message says `in the current graph`. Displayed construction findings also add `graph read has diagnostics; dependency coverage may be incomplete`.
 
 A completed impact read exits 0 even when a diagnostic has severity `error`. Read the diagnostics before acting on the impacted set. Use `check` when errors must gate a caller; it exits 1 for findings configured as errors.
 
@@ -167,6 +171,8 @@ Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusi
 | `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                              |
 | `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                  |
 | `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read               |
+| `unmatched-stdin-paths`     | `impact -` read paths that are neither nodes nor linked, and skipped them                               |
+| `no-stdin-paths`            | `impact -` read an empty list, which reads the same as a list with no dependents                        |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.
 

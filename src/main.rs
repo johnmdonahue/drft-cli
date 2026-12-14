@@ -1135,19 +1135,92 @@ fn not_found_error<'a>(
     }
 }
 
-/// Resolve a user-supplied path to a node key in the composed graph.
-fn resolve_node(composed: &drft::model::Graph, graph_root: &Path, path: &str) -> Result<String> {
-    let exact = graph_key(graph_root, path);
-    if let Some(key) = &exact
-        && composed.nodes.contains_key(key)
-    {
-        return Ok(key.clone());
+/// Resolve `impact`'s seeds. A seed is a node, or a path that current edges still
+/// target, such as a deleted file whose dependents are what the caller needs.
+///
+/// An argument is held to the exact-path contract: anything else exits 2 with a
+/// suggestion, so a typo never reads as a file with no dependents. `-` reads
+/// paths from stdin instead, newline-separated or NUL-separated, resolved against
+/// the start directory as arguments are. Those lists come from other tools, such
+/// as a VCS diff, and routinely name paths outside the graph, so an unmatched one
+/// is skipped and reported in a hint rather than failing the run.
+fn impact_seeds(
+    composed: &drft::model::Graph,
+    graph_root: &Path,
+    paths: &[String],
+    hints: &mut Hints,
+) -> Result<Vec<String>> {
+    let targets: std::collections::HashSet<&str> =
+        composed.edges.iter().map(|e| e.target.as_str()).collect();
+    let seed_key = |path: &str| {
+        graph_key(graph_root, path)
+            .filter(|key| composed.nodes.contains_key(key) || targets.contains(key.as_str()))
+    };
+    let mut seeds: Vec<String> = Vec::new();
+    let mut read_stdin = false;
+    for path in paths {
+        if path != "-" {
+            let key = seed_key(path).ok_or_else(|| {
+                not_found_error(
+                    composed.nodes.keys(),
+                    path,
+                    graph_key(graph_root, path).as_deref(),
+                )
+            })?;
+            if !seeds.contains(&key) {
+                seeds.push(key);
+            }
+            continue;
+        }
+        if read_stdin {
+            continue;
+        }
+        read_stdin = true;
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
+            .context("failed to read paths from stdin")?;
+        let separator = if input.contains(&0) { b'\0' } else { b'\n' };
+        let listed: Vec<String> = input
+            .split(|byte| *byte == separator)
+            .map(|entry| entry.strip_suffix(b"\r").unwrap_or(entry))
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect();
+        if listed.is_empty() {
+            hints.push(
+                Hint::new(
+                    "no-stdin-paths",
+                    "`-` was given, but stdin supplied no paths",
+                )
+                .with_next("an empty list reads as no dependents; check the command producing it"),
+            );
+        }
+        let mut unmatched = Vec::new();
+        for entry in listed {
+            match seed_key(&entry) {
+                Some(key) if !seeds.contains(&key) => seeds.push(key),
+                Some(_) => {}
+                None => unmatched.push(entry),
+            }
+        }
+        if !unmatched.is_empty() {
+            hints.push(
+                Hint::new(
+                    "unmatched-stdin-paths",
+                    format!(
+                        "{} {} from stdin {} not in the graph and no file links {}: {}",
+                        unmatched.len(),
+                        if unmatched.len() == 1 { "path" } else { "paths" },
+                        if unmatched.len() == 1 { "is" } else { "are" },
+                        if unmatched.len() == 1 { "it" } else { "them" },
+                        unmatched.join(", ")
+                    ),
+                )
+                .with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --name-only --relative`)"),
+            );
+        }
     }
-    Err(not_found_error(
-        composed.nodes.keys(),
-        path,
-        exact.as_deref(),
-    ))
+    Ok(seeds)
 }
 
 /// Resolve a lock path to a node key present in the graph or, when its file is
@@ -1766,10 +1839,7 @@ fn run_impact(
     let composed = compose::compose(&set);
     invocation.observe_graph_sizes(set.graphs.len(), composed.nodes.len(), composed.edges.len());
 
-    let seeds: Vec<String> = paths
-        .iter()
-        .map(|p| resolve_node(&composed, graph_root, p))
-        .collect::<Result<_>>()?;
+    let seeds = impact_seeds(&composed, graph_root, paths, hints)?;
 
     let dir = match direction {
         Direction::Inbound => impact::Direction::Inbound,
@@ -1848,15 +1918,21 @@ fn run_impact(
                 };
                 writeln!(text, "{empty}{qualifier}")?;
             } else {
+                // One relationship per line, grouped under its impacted node in
+                // review order. The suffix describes the impacted node.
                 for i in &impacted {
-                    writeln!(
-                        text,
-                        "{} (via {}, depth {}, radius {})",
-                        drft::util::one_line(&i.location()),
-                        drft::util::one_line(&i.via),
-                        i.depth,
-                        i.impact_radius
-                    )?;
+                    let seed = if i.seed { ", seed" } else { "" };
+                    for edge in &i.edges {
+                        writeln!(
+                            text,
+                            "{}{} → {} (depth {}, radius {}{seed})",
+                            drft::util::one_line(&edge.source),
+                            impact::lines_suffix(&edge.lines()),
+                            drft::util::one_line(&edge.target),
+                            i.depth,
+                            i.impact_radius
+                        )?;
+                    }
                 }
             }
             if has_construction_findings {

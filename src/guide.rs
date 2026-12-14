@@ -223,7 +223,9 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             record.success_document = result("impact-result", ResultShape::Impact);
             record.reads.push(".drft/lock.toml");
             record.boundary = vec![
-                "No .md fallback, directory expansion, subtree expansion, or glob expansion. Seeds must exist in the current graph.",
+                "No .md fallback, directory expansion, subtree expansion, or glob expansion. A seed is a node or a path current edges still target, such as a deleted file; any other argument exits 2.",
+                "`-` reads seed paths from stdin, newline- or NUL-separated, resolved like arguments. A listed path that is not a seed is skipped and named in the unmatched-stdin-paths hint; an empty list raises no-stdin-paths.",
+                "Each impacted node lists every edge between it and a node one hop nearer the seeds, with each link's line and destination as written. A seed linking another seed is reported at depth 1 with seed set.",
                 "Diagnostics include construction findings from all configured graphs, including disconnected files and metadata-only graphs. They identify read failures, not inferred dependencies on seeds.",
                 "Traversal diagnostics cover every edge inspected within the requested direction and depth, including cycles and edges between seeds.",
                 "Historical pairs in the optional lock qualify losses beside the current expansion frontier; they never extend traversal, ranking, or total. Missing and empty baselines are quiet.",
