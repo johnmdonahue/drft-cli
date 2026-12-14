@@ -1215,19 +1215,25 @@ fn impact_seeds(
             );
         }
         // One hint per skipped path, with the path as its locus, so a reader can
-        // act on each without parsing a joined list.
+        // act on each without parsing a joined list. The advice is shared, so
+        // only the first carries it.
+        let mut advised = false;
         for entry in listed {
             match seed_key(&entry) {
                 Some(key) if !seeds.contains(&key) => seeds.push(key),
                 Some(_) => {}
-                None => hints.push(
-                    Hint::new(
+                None => {
+                    let mut hint = Hint::new(
                         "unmatched-stdin-path",
                         "read from stdin, but not in the graph and no file links it; skipped",
                     )
-                    .at(entry)
-                    .with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --no-renames --name-only --relative -z <rev>`)"),
-                ),
+                    .at(entry);
+                    if !advised {
+                        advised = true;
+                        hint = hint.with_next("stdin paths resolve against the start directory, as arguments do; when the graph root is below a repository root, list them relative to it (for Git, `git diff --no-renames --name-only --relative -z <rev>`)");
+                    }
+                    hints.push(hint);
+                }
             }
         }
     }
@@ -1947,11 +1953,9 @@ fn run_impact(
                         );
                         let target = drft::util::one_line(&edge.target);
                         let mut fragments: Vec<&str> = Vec::new();
-                        for link in &edge.links {
-                            if let Some(at) = link.written.find('#')
-                                && !fragments.contains(&&link.written[at..])
-                            {
-                                fragments.push(&link.written[at..]);
+                        for fragment in edge.links.iter().filter_map(|l| l.fragment.as_deref()) {
+                            if !fragments.contains(&fragment) {
+                                fragments.push(fragment);
                             }
                         }
                         let written = if fragments.is_empty() {

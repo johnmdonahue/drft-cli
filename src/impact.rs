@@ -62,6 +62,11 @@ pub struct ImpactLink {
     /// The destination as the parser read it, before path resolution, fragment
     /// included: `./setup.md#install`, where the resolved target is `setup.md`.
     pub written: String,
+    /// The fragment alone, `#install`, when the link carries one. A value that
+    /// is itself a fragment-shaped target, such as frontmatter's `#overview`,
+    /// has none. Text renders it; JSON already carries it inside `written`.
+    #[serde(skip)]
+    pub fragment: Option<String>,
 }
 
 impl ImpactEdge {
@@ -74,14 +79,15 @@ impl ImpactEdge {
                 // spelling, present only where resolution moved the path.
                 let fragment = text("link")
                     .and_then(|link| link.strip_prefix(edge.target.as_str()))
-                    .unwrap_or("");
+                    .filter(|fragment| !fragment.is_empty());
                 let base = text("raw").unwrap_or(edge.target.as_str());
                 ImpactLink {
                     line: occurrence
                         .get("line")
                         .and_then(serde_json::Value::as_u64)
                         .map(|line| line as usize),
-                    written: format!("{base}{fragment}"),
+                    written: format!("{base}{}", fragment.unwrap_or("")),
+                    fragment: fragment.map(str::to_string),
                 }
             })
             .collect();

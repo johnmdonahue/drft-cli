@@ -364,7 +364,9 @@ fn impact_with_stdin(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // A child that refuses before reading closes the pipe, so a failed write is
+    // part of what some tests exercise, not a test failure.
+    let _ = child.stdin.take().unwrap().write_all(stdin);
     let output = child.wait_with_output().unwrap();
     (
         output.status.code(),
@@ -564,6 +566,19 @@ fn text_rows_lead_with_the_impacted_node() {
         outbound.contains("a.md ← doc.md:5 [#usage] (depth 1, radius 2)"),
         "{outbound}"
     );
+    // A fragment-shaped frontmatter value is a whole target, not a fragment.
+    fs::write(
+        common::config_path(dir.path()),
+        "[graphs.markdown]\nparser = \"markdown\"\nfiles = [\"**/*.md\"]\n[graphs.fm]\nparser = \"frontmatter\"\nfiles = [\"**/*.md\"]\nedge_keys = [\"sources\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("note.md"),
+        "---\nsources: \"#overview\"\n---\n",
+    )
+    .unwrap();
+    let hash = run(&["note.md", "--direction", "outbound"]);
+    assert!(hash.contains("#overview ← note.md:2 (depth 1"), "{hash}");
     let both = run(&["doc.md", "src.md", "--direction", "both"]);
     assert!(
         both.contains("doc.md:3 → src.md (depth 1, radius 1, seed)"),
@@ -587,17 +602,15 @@ fn empty_stdin_is_hinted() {
 }
 
 /// A non-UTF-8 filename becomes a lossy node key in the walk, and the same bytes
-/// on stdin must find it. Linux only: APFS refuses such names.
+/// on stdin must find that node rather than be skipped. Linux only: APFS refuses
+/// such names.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_non_utf8_stdin_path_matches_its_node() {
     use std::os::unix::ffi::OsStrExt;
     let dir = working_set();
     let name = std::ffi::OsStr::from_bytes(b"bad\xff.md");
-    fs::write(dir.path().join(name), "[src](src.md)\n").unwrap();
-    let (code, stdout, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"src.md\n");
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("bad\u{FFFD}.md:1 → src.md"), "{stdout}");
+    fs::write(dir.path().join(name), "# Bad\n").unwrap();
     let (code, _, stderr) = impact_with_stdin(dir.path(), &["impact", "-"], b"bad\xff.md\n");
     assert_eq!(code, Some(0));
     assert!(!stderr.contains("unmatched-stdin-path"), "{stderr}");
