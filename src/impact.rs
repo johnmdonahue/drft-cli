@@ -316,16 +316,13 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
             if live.len() == 1 { "it" } else { "them" }
         ));
     }
-    if !gone.is_empty() {
-        let (is, a_path, it, file, path) = if gone.len() == 1 {
-            ("is", "a path", "it", "the file", "the path is")
-        } else {
-            ("are", "paths", "them", "the files", "the paths are")
-        };
+    // One clause per absent target, since each may be absent for a different
+    // reason and the exception has to apply to each on its own.
+    for edge in &gone {
         parts.push(format!(
-            "{} {is} not in the graph, so {node}{} links {a_path} drft cannot resolve — repair or remove each link to {it}, or restore {file}, unless {path} excluded from the graph on purpose",
-            names(gone.iter().map(|e| e.target.as_str()).collect()),
-            lines(&gone),
+            "{} is not in the graph, so {node}{} links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose",
+            edge.target,
+            lines_suffix(&edge.lines()),
         ));
     }
     let sources: Vec<&ImpactEdge> = edges.iter().filter(|edge| edge.source != node).collect();
@@ -769,7 +766,8 @@ mod tests {
     }
 
     /// A target that is not in the graph is named as such, apart from the live
-    /// targets beside it; a URI keeps the ordinary wording.
+    /// targets beside it and from any other absent target, since each may be
+    /// absent for its own reason; a URI keeps the ordinary wording.
     #[test]
     fn fix_names_a_target_that_is_not_in_the_graph() {
         let mut fs = Graph::labeled("fs");
@@ -794,7 +792,7 @@ mod tests {
         );
         assert_eq!(
             both_gone[0].fix,
-            "gone.md, lost.md are not in the graph, so doc.md links paths drft cannot resolve — repair or remove each link to them, or restore the files, unless the paths are excluded from the graph on purpose"
+            "gone.md is not in the graph, so doc.md links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose; lost.md is not in the graph, so doc.md links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
         );
         let outbound = compute(&graph, &["doc.md".into()], Direction::Outbound, None);
         let fix = |node: &str| {
