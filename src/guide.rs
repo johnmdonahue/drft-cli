@@ -542,9 +542,9 @@ fn document_from(mut root: Command, examples: &[&'static str]) -> Result<Guide> 
                 Step {
                     phase: "review",
                     command: Some(
-                        "drft impact <changed-path>... --direction outbound --format json",
+                        "drft impact <changed-file>... --direction outbound --format json",
                     ),
-                    action: "Check each changed file against what it links, and review every dependent whose current outbound promise the lock will affirm.",
+                    action: "Check each changed file that still exists against what it links, and review every dependent whose current outbound promise the lock will affirm.",
                     widen_with: vec![],
                 },
                 Step {

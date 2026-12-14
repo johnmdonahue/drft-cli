@@ -66,7 +66,7 @@ pub enum Commands {
         max_bytes: Option<usize>,
     },
 
-    /// List what depends on the given files, or with --direction outbound what they depend on, with every link to check
+    /// List what depends on the given files, or with --direction outbound what they depend on, with the links that reached each
     Impact {
         /// Files to compute the impact of (at least one required). A deleted file
         /// that other files still link is accepted. `-` reads paths from stdin,

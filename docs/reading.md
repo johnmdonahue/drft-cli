@@ -20,7 +20,7 @@ The read verbs project what the graph already knows about your files, so a reade
 | `drft edges <sel…>` | Edges leaving the selected nodes, matched on source                               |
 | `drft graph`        | The whole composed graph — every node, then every edge                            |
 
-These are projections, not traversals. `drft impact` walks the graph transitively to answer "what depends on this?"; `drft check` gates the whole graph for drift. The read verbs just show a scoped slice of what is already there.
+These are projections, not traversals. `drft impact` walks the graph to answer "what depends on this?", or with `--direction outbound` "what does this depend on?"; `drft check` gates the whole graph for drift. The read verbs just show a scoped slice of what is already there.
 
 ## Impact and missing connections
 
