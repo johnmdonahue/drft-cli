@@ -10,7 +10,7 @@ All notable changes to drft are documented here.
 
 ### Changed
 
-- **`drft guide`'s review step says which `impact` direction answers which question**: inbound lists files that link a changed file, outbound lists files a changed file links, and both lists files on either side in one result. It says `fix` is in the JSON result.
+- **`drft guide`'s review step says which `impact` direction answers which question**: inbound lists files that link a changed file, outbound lists what a changed file links, URLs and paths not in the graph included, and both lists links in either direction in one result. It says `fix` is in the JSON result.
 
 ## 0.24.0 (2026-12-14)
 

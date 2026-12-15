@@ -194,9 +194,9 @@ fn direction_use(direction: Direction) -> DirectionUse {
                 "Files that link a changed file; each may no longer agree with your edit. The default."
             }
             Direction::Outbound => {
-                "Files a changed file links; your edit must still agree with each."
+                "What a changed file links, including URLs and paths not in the graph; each entry's fix says what to check or repair."
             }
-            Direction::Both => "Files on either side of a changed file, in one result.",
+            Direction::Both => "Links into and out of a changed file, in one result.",
         },
     }
 }
