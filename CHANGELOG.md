@@ -11,7 +11,7 @@ All notable changes to drft are documented here.
 
 ### Added
 
-- **`drft impact`'s JSON carries `unparsed`** in every direction: the count of regular files in the graph that no configured graph's `files` globs match. 0 means every one is in scope for at least one graph; it says nothing about whether a file in scope could be read.
+- **`drft impact`'s JSON carries `unparsed`** in every direction: the count of regular files in the graph outside every configured graph's `files` scope. 0 means every one is in scope for at least one graph; it says nothing about whether a file in scope could be read.
 - **`drft guide --format json`'s workflow steps carry `contract` and `directions`.** `contract` names the command that prints a step's contract, null for a step that runs none. `directions` lists, for the review step, what each `impact` direction lists, and is empty elsewhere. `drft guide --help` lists the commands the new operand accepts.
 
 ### Changed
