@@ -1240,20 +1240,24 @@ fn impact_seeds(
     Ok(seeds)
 }
 
-/// Name each seed no configured graph parses whose result may be missing links,
-/// so a short or empty list is not read as complete. Walking inbound, those are
-/// links written in the other files no graph parses, other seeds included, since
-/// passing a file does not make drft read it; with no such file, inbound stays
-/// quiet. Walking outbound, they are the links written in the seed itself, when
-/// it is in the graph. Walking both ways, either applies. A parsed seed stays
-/// quiet: its dependents are usually files of its own kind, which a graph reads.
-fn hint_unparsed_seeds(
+/// Count the regular files in the graph that no configured graph's `files`
+/// globs match, whose links no traversal can follow, and say which links a
+/// result may be missing for that reason, so a short or empty list is not read
+/// as complete. Walking inbound or both ways from at least one seed, any such
+/// file may link a seed, parsed or not, so an `unparsed-files` hint names them.
+/// The hint leaves out a seed when no other seed resolved for it to link, since
+/// impact never lists a seed as its own neighbour, though the count keeps it;
+/// with none to name, the hint stays quiet. Walking outbound or both ways, an
+/// unparsed seed in the graph has links of its own that cannot appear, so an
+/// `unparsed-seed` hint names it. A directory or a symlink is never a file a
+/// graph would read.
+fn hint_unparsed(
     composed: &drft::model::Graph,
     config: &Config,
     seeds: &[String],
     direction: impact::Direction,
     hints: &mut Hints,
-) -> Result<()> {
+) -> Result<usize> {
     let globs = config
         .graphs
         .values()
@@ -1264,76 +1268,67 @@ fn hint_unparsed_seeds(
             .iter()
             .any(|files| files.as_ref().is_none_or(|set| set.is_match(path)))
     };
-    // A deleted seed has no node and is judged by its path; a directory or a
-    // symlink is never a file a graph would read.
-    let unparsed_seeds: Vec<&String> = seeds
-        .iter()
-        .filter(|seed| {
-            composed
-                .nodes
-                .get(seed.as_str())
-                .is_none_or(|node| node.fs_type() == Some("file"))
-                && !parsed(seed)
-        })
-        .collect();
-    if unparsed_seeds.is_empty() {
-        return Ok(());
-    }
-    let unparsed: Vec<&String> = composed
+    let is_unparsed_file = |path: &str| {
+        composed
+            .nodes
+            .get(path)
+            .is_some_and(|node| node.fs_type() == Some("file"))
+            && !parsed(path)
+    };
+    let unparsed: Vec<&str> = composed
         .nodes
-        .iter()
-        .filter(|(path, node)| node.fs_type() == Some("file") && !parsed(path))
-        .map(|(path, _)| path)
+        .keys()
+        .map(String::as_str)
+        .filter(|path| is_unparsed_file(path))
         .collect();
-    let inbound = direction != impact::Direction::Outbound;
-    let outbound = direction != impact::Direction::Inbound;
-    // Name the first few, so a small set needs no second command to find; a
-    // large one is searched as a tree anyway.
-    const NAMED: usize = 5;
-    const SEARCH_OTHERS: &str = "search those files for references directly, for example with grep; drft sees links only in files a graph's `files` globs match";
-    const READ_SEED: &str = "read this file for its references directly; drft sees links only in files a graph's `files` globs match";
-    const READ_AND_SEARCH: &str = "read this file for its own references, and search the others for references to it, for example with grep; drft sees links only in files a graph's `files` globs match";
-    // One hint per seed, so each carries its path as the locus. Each carries its
-    // own advice too, because the advice names that seed.
-    for seed in unparsed_seeds {
-        let others: Vec<&str> = unparsed
-            .iter()
-            .filter(|path| **path != seed)
-            .map(|path| path.as_str())
-            .collect();
-        let own_links = outbound && composed.nodes.contains_key(seed.as_str());
-        let (message, next) = if inbound && !others.is_empty() {
-            let count = others.len();
-            let files = if count == 1 { "file" } else { "files" };
-            let mut names = others[..count.min(NAMED)].join(", ");
-            if count > NAMED {
-                write!(names, ", and {} more", count - NAMED)?;
-            }
-            (
-                format!(
-                    "no configured graph parses this file or {count} other {files} in the graph ({names}), so links written in them cannot appear in this result"
-                ),
-                if own_links {
-                    READ_AND_SEARCH
-                } else {
-                    SEARCH_OTHERS
-                },
-            )
-        } else if own_links {
-            (
-                "no configured graph parses this file, so links written in it cannot appear in this result".to_string(),
-                READ_SEED,
-            )
+    const NEXT: &str = "drft sees links only in files a graph's `files` globs match";
+    let unseen: Vec<&str> = unparsed
+        .iter()
+        .copied()
+        .filter(|path| seeds.len() > 1 || seeds.first().is_none_or(|seed| seed != path))
+        .collect();
+    if direction != impact::Direction::Outbound && !seeds.is_empty() && !unseen.is_empty() {
+        // Name the first few, so a small set needs no second command to find; a
+        // large one is searched as a tree anyway.
+        const NAMED: usize = 5;
+        let count = unseen.len();
+        let mut names = unseen[..count.min(NAMED)].join(", ");
+        if count > NAMED {
+            write!(names, ", and {} more", count - NAMED)?;
+        }
+        let (files, them) = if count == 1 {
+            ("file", "it")
         } else {
-            continue;
+            ("files", "them")
         };
         hints.push(
-            Hint::new("unparsed-seed", message)
-                .at(seed.as_str())
-                .with_next(next),
+            Hint::new(
+                "unparsed-files",
+                format!(
+                    "no configured graph's `files` globs match {count} {files} ({names}), so links written in {them} cannot appear in this result"
+                ),
+            )
+            .with_next(format!(
+                "search those files directly, for example with grep, for references to the seeds or to the files listed, and read any listed one for its own references; {NEXT}"
+            )),
         );
     }
-    Ok(())
+    if direction != impact::Direction::Inbound {
+        // One hint per seed, so each carries its path as the locus.
+        for seed in seeds.iter().filter(|seed| is_unparsed_file(seed)) {
+            hints.push(
+                Hint::new(
+                    "unparsed-seed",
+                    "no configured graph parses this file, so links written in it cannot appear in this result",
+                )
+                .at(seed.as_str())
+                .with_next(format!(
+                    "read this file for its references directly; {NEXT}"
+                )),
+            );
+        }
+    }
+    Ok(unparsed.len())
 }
 
 /// Resolve a lock path to a node key present in the graph or, when its file is
@@ -1959,7 +1954,7 @@ fn run_impact(
         Direction::Outbound => impact::Direction::Outbound,
         Direction::Both => impact::Direction::Both,
     };
-    hint_unparsed_seeds(&composed, config, &seeds, dir, hints)?;
+    let unparsed = hint_unparsed(&composed, config, &seeds, dir, hints)?;
     let impacted = impact::compute(&composed, &seeds, dir, depth.max_hops());
     let beyond_depth = impact::beyond_depth(&composed, &seeds, dir, depth.max_hops());
 
@@ -2003,6 +1998,7 @@ fn run_impact(
                 seeds: &seeds,
                 total: impacted.len(),
                 beyond_depth,
+                unparsed,
                 impacted: &impacted,
                 diagnostics: &diagnostics,
             })?;

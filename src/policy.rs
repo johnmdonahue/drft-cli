@@ -134,7 +134,7 @@ macro_rules! result_document {
 result_document!(LockResult { locked: &'a [String], dropped: &'a [String] });
 result_document!(NodesResult { total: usize, nodes: &'a [drft::nodes::NodeProjection] });
 result_document!(EdgesResult { total: usize, edges: &'a [drft::edges::EdgeProjection] });
-result_document!(ImpactResult { seeds: &'a [String], total: usize, beyond_depth: usize, impacted: &'a [drft::impact::Impacted], diagnostics: &'a [Finding] });
+result_document!(ImpactResult { seeds: &'a [String], total: usize, beyond_depth: usize, unparsed: usize, impacted: &'a [drft::impact::Impacted], diagnostics: &'a [Finding] });
 result_document!(CheckResult { diagnostics: &'a [Finding], summary: CheckSummary });
 
 #[derive(Serialize)]
