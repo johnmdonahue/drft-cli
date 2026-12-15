@@ -680,10 +680,23 @@ fn files_no_graph_parses_are_named_walking_inbound() {
     let inbound = impact_stderr(dir.path(), &["src.md"]);
     assert!(
         inbound.contains(
-            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (todo.txt), so links written in it cannot appear in this result\n  next: search those files for references to the seeds directly"
+            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (todo.txt), so links written in it cannot appear in this result\n  next: search those files directly, for example with grep, for references to the seeds and, past one hop, to the files listed"
         ),
         "{inbound}"
     );
+    // With no seed, there is nothing for those files to link.
+    let mut child = drft_bin()
+        .args(["-C", dir.path().to_str().unwrap(), "impact", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let empty = String::from_utf8_lossy(&output.stderr);
+    assert!(empty.contains("hint[no-stdin-paths]"), "{empty}");
+    assert!(!empty.contains("unparsed-files"), "{empty}");
     let v = impact_json(dir.path(), &["src.md"]);
     assert_eq!(v["unparsed"], 1, "{v}");
     assert_eq!(v["hints"][0]["name"], "unparsed-files", "{v}");

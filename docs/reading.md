@@ -30,10 +30,10 @@ A seed is a node, or a path that current edges still target, such as a deleted f
 
 Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node one hop from two seeds therefore names both: walking inbound, a node linking two seeds; outbound, a node two seeds link. A seed one hop from another seed in the traversed direction is reported too, at depth 1 and marked as a seed, because a caller that changed both still has to check one against the other. Walking inbound, that is a seed linking another seed; outbound, a seed another seed links; both ways, either. Each edge lists its links: the line in the source file and the destination as its parser read it, before path resolution, fragment included. An edge no parser located, such as a symlink's, lists none.
 
-Impact cannot see links written in a file no configured graph's `files` globs match, such as a source file in a graph of markdown, whether or not you pass it as a seed. JSON's `unparsed` counts such files among the files under the graph root that no ignore rule excludes, in every direction, so 0 means drft read every one of them. Two hints say which links a result may be missing:
+Impact cannot see links written in a file no configured graph's `files` globs match, such as a source file in a graph of markdown, whether or not you pass it as a seed. JSON's `unparsed` counts the regular files in the graph that no configured graph's `files` globs match, in every direction, so 0 means some graph's globs match every one of them. It says nothing about whether a matched file could be read; a file that is not valid text raises `unreadable-text`. Two hints say which links a result may be missing:
 
-- Walking inbound or both ways, `unparsed-files` names those files, the first few by name and the rest by count. Any of them may link a seed, parsed or not, so search them directly. A seed is named only when another seed was passed, since no file is its own neighbour; with nothing left to name, inbound raises nothing.
-- Walking outbound or both ways, `unparsed-seed` names each seed no graph parses, since the missing links are the ones written in the seed itself, so read it. A seed that is not in the graph, such as a deleted or ignored file, raises nothing here.
+- Walking inbound or both ways from at least one seed, `unparsed-files` names those files, the first few by name and the rest by count. Any of them may link a seed, parsed or not, or past one hop a listed file, so search them directly. A seed is named only when another seed resolved, since no file is its own neighbour; with nothing left to name, inbound raises nothing.
+- Walking outbound or both ways, `unparsed-seed` names each seed that is such a file, since the missing links are the ones written in the seed itself, so read it. A seed that is not a regular file in the graph, such as a deleted or ignored file, a directory, or a symlink, raises nothing here.
 
 Impact carries diagnostics that qualify the answer:
 
@@ -163,23 +163,23 @@ Concurrent `drft lock` runs take turns on macOS and Linux. Each holds an exclusi
 
 **Hints never change an exit code, and never replace a guard.** A hint annotates output and lets it stand — so anything that has to stop a caller is an error instead. `drft nodes docs/typo.md` fails rather than hinting, and `drft lock` with no arguments refuses rather than locking everything, because a collapsed `$(...)` that reads as success is the failure those guards exist for.
 
-| Hint                        | Says                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `zero-match-selector`       | A selector resolved to nothing — an empty answer, not a clean one                                       |
-| `large-projection`          | The rendered output is big enough to crowd a reader's context                                           |
-| `unknown-rule`              | A configuration rule name is not built in, so it configures nothing                                     |
-| `inert-history-rule`        | A configuration named with `--config` promotes a staleness rule that cannot fire without a baseline     |
-| `inert-usage-section`       | A configuration named with `--config` carries `[experimental.usage]`, which only a project can opt into |
-| `unparseable-lock`          | `.drft/lock.toml` could not be read, so staleness cannot be evaluated                                   |
-| `directory-lock`            | A formerly lockable path is now a directory; its old entry was dropped, but no descendants were locked  |
-| `nothing-to-lock`           | A locked path carries no content to snapshot                                                            |
-| `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                              |
-| `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                  |
-| `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read               |
-| `unmatched-stdin-path`      | `impact -` read a path that is neither a node nor linked, and skipped it                                |
-| `no-stdin-paths`            | `impact -` read an empty list, which reads the same as a list with no dependents                        |
-| `unparsed-files`            | Walking inbound, `impact` cannot see links in files no configured graph's `files` match                 |
-| `unparsed-seed`             | Walking outbound, an `impact` seed matches no configured graph's `files`, so its own links are missing  |
+| Hint                        | Says                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `zero-match-selector`       | A selector resolved to nothing — an empty answer, not a clean one                                          |
+| `large-projection`          | The rendered output is big enough to crowd a reader's context                                              |
+| `unknown-rule`              | A configuration rule name is not built in, so it configures nothing                                        |
+| `inert-history-rule`        | A configuration named with `--config` promotes a staleness rule that cannot fire without a baseline        |
+| `inert-usage-section`       | A configuration named with `--config` carries `[experimental.usage]`, which only a project can opt into    |
+| `unparseable-lock`          | `.drft/lock.toml` could not be read, so staleness cannot be evaluated                                      |
+| `directory-lock`            | A formerly lockable path is now a directory; its old entry was dropped, but no descendants were locked     |
+| `nothing-to-lock`           | A locked path carries no content to snapshot                                                               |
+| `replaced-unreadable-lock`  | A rebuild replaced a lockfile it could not read, so its drops are unlisted                                 |
+| `unserialized-lock`         | `.drft` could not be locked, so this run is not serialized with other `drft lock` runs                     |
+| `edge-keys-matched-nothing` | A graph declares `edge_keys` and gets no edges — nothing yielded one, or no file was read                  |
+| `unmatched-stdin-path`      | `impact -` read a path that is neither a node nor linked, and skipped it                                   |
+| `no-stdin-paths`            | `impact -` read an empty list, which reads the same as a list with no dependents                           |
+| `unparsed-files`            | Walking inbound, `impact` cannot see links in files no configured graph's `files` match                    |
+| `unparsed-seed`             | Walking outbound, an `impact` seed is a file no configured graph's `files` match, so its links are missing |
 
 When files matched by a zero-edge frontmatter graph cannot be read, the hint advises repairing those files first. If some matched files are readable, it also names the key, glob, ignore, and string-value checks to run if no edges remain after repair. This advice uses raw evidence for that graph even when a rule is off or its subjects are ignored. File-read errors influence this advice but do not have a construction finding of their own.
 

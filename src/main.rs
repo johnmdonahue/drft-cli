@@ -1240,12 +1240,13 @@ fn impact_seeds(
     Ok(seeds)
 }
 
-/// Count the files in the graph no configured graph parses, whose links cannot
-/// appear in any result, and say which links a result may be missing for that
-/// reason, so a short or empty list is not read as complete. Walking inbound or
-/// both ways, any such file may link a seed, parsed or not, so an
-/// `unparsed-files` hint names them. A seed counts only when there is another
-/// seed for it to link, since no file is its own neighbour; with none to name,
+/// Count the regular files in the graph that no configured graph's `files`
+/// globs match, whose links cannot appear in any result, and say which links a
+/// result may be missing for that reason, so a short or empty list is not read
+/// as complete. Walking inbound or both ways from at least one seed, any such
+/// file may link a seed, parsed or not, so an `unparsed-files` hint names them.
+/// The hint leaves out a seed when no other seed resolved for it to link, since
+/// no file is its own neighbour, though the count keeps it; with none to name,
 /// the hint stays quiet. Walking outbound or both ways, an unparsed seed in the
 /// graph has links of its own that cannot appear, so an `unparsed-seed` hint
 /// names it. A directory or a symlink is never a file a graph would read.
@@ -1285,7 +1286,7 @@ fn hint_unparsed(
         .copied()
         .filter(|path| seeds.len() > 1 || seeds.first().is_none_or(|seed| seed != path))
         .collect();
-    if direction != impact::Direction::Outbound && !unseen.is_empty() {
+    if direction != impact::Direction::Outbound && !seeds.is_empty() && !unseen.is_empty() {
         // Name the first few, so a small set needs no second command to find; a
         // large one is searched as a tree anyway.
         const NAMED: usize = 5;
@@ -1307,7 +1308,7 @@ fn hint_unparsed(
                 ),
             )
             .with_next(format!(
-                "search those files for references to the seeds directly, for example with grep; {NEXT}"
+                "search those files directly, for example with grep, for references to the seeds and, past one hop, to the files listed; {NEXT}"
             )),
         );
     }
