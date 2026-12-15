@@ -2,6 +2,19 @@
 
 All notable changes to drft are documented here.
 
+## 0.24.0 (2026-12-14)
+
+### Breaking changes
+
+- **`drft impact`'s text rows follow each link's direction.** Every edge row puts the file holding the link first, with its lines when the parser recorded them, `source:lines → target`, in every direction, as `drft edges` orients its edges. Rows used to put the impacted node first, so a row whose impacted node was the linked path read `target ← source:lines`: every row walking outbound, including rows for links to paths not in the graph, and some rows walking both ways. Text no longer marks the impacted node by position; JSON's `node` does. A link between two files the caller passed ends `both passed in`, in place of `also passed in`, and `--direction both` prints it once in text; JSON still carries it in both entries.
+- **`drft impact`'s `fix` says which file to check against which.** For a link to a path in the graph or a URI, `fix` names the file holding it and what it links, then says to check the first against the second, whichever way the walk ran: `guide/setup.md:3 links spec/auth.md — check that guide/setup.md still agrees with spec/auth.md`. Inbound it used to say the linked path "may change"; outbound it said to review the linked path "if a change there relies on what it says", and named the linking files without their lines, which it now includes. Where both ends were passed in and neither is a path missing from the graph, it says to check them against each other, or to check each pair when one entry carries several such links. The wording for a path not in the graph is unchanged. The new rows and wording can change an output's size, so a result can cross an existing `--max-bytes` budget or the `large-projection` hint's threshold where it did not before.
+
+### Changed
+
+- **`drft guide`'s review step names a command.** It tells the reader to run `drft impact - --direction both --format json` with the changed paths on stdin, so a path `impact` cannot seed is skipped with a hint, to act on each listed entry's `fix`, and to read every hint. It warns that links written in files no graph parses are not listed. The step used to name no command. `docs/guide.md` describes the same step.
+- **`impact`'s help describes its outbound walk.** The summary in `drft --help` and the guide begins "List what depends on the given files, or with --direction outbound what they depend on", and `drft impact --help` and the guide's option help say what inbound, outbound, and both list. `README.md` and `docs/reading.md` describe the outbound walk too.
+- **`drft guide` and `docs/reading.md` say which seed `impact` reports in each direction.** A seed one hop from another seed: walking inbound, a seed linking another seed; outbound, a seed another seed links; both ways, either. `docs/reading.md` also says which node names two seeds: inbound, a node linking both; outbound, a node both link. Behavior is unchanged.
+
 ## 0.23.0 (2026-12-13)
 
 ### Breaking changes
