@@ -2,11 +2,17 @@
 
 All notable changes to drft are documented here.
 
-## Unreleased
+## 0.25.0 (2026-12-15)
 
 ### Breaking changes
 
-- **`drft guide` prints the workflow, and `drft guide <command>` prints one command's contract.** Text without a command prints the workflow, the exit codes, and each command's name, summary, and `drft guide <command>`, in place of every command's contract. `drft guide <command>` prints that command's contract in text or JSON, under `command`. `drft guide --format json` still prints the complete contract. Each workflow step that runs a command names its contract. The guide's schema version is unchanged.
+- **Walking inbound, `drft impact` names files no graph parses in one run-level `unparsed-files` hint, in place of a per-seed `unparsed-seed`.** A file no configured graph's `files` globs match can link a seed without appearing in the result, so a clean inbound result could be missing a citer, and `unparsed-seed` fired only for a seed that was itself such a file or was not in the graph. Walking inbound or both ways, when at least one seed resolved and an unparsed file is left to name, `unparsed-files` names them, the first five by name and the rest by count, with a next step to search them for references to the seeds or the files listed and to read any listed one. A seed is named only when another seed resolved, since `impact` never lists a seed as its own neighbour, so `unparsed` can be 1 with no hint. `unparsed-seed` keeps only its outbound case, attached to each seed that is a regular file no graph parses; a deleted or ignored seed no longer raises it. Walking both ways, both hints can appear. The JSON document's size changes with the new field and hint, which can change whether a result crosses `--max-bytes`.
+- **`drft guide` prints the workflow, and `drft guide <command>` prints one command's contract.** Text without a command prints the workflow, the exit codes, and each command's name, summary, and `drft guide <command>`, in place of every command's contract and the global controls and output channels. Those stay in `drft guide --format json`, which still prints the complete contract. `drft guide <command>` prints that command's contract with the schema version, binary version, and schema policy, the same properties in text and JSON, under `command`. The guide's schema version is unchanged.
+
+### Added
+
+- **`drft impact`'s JSON carries `unparsed`** in every direction: the count of regular files in the graph outside every configured graph's `files` scope. 0 means every one is in scope for at least one graph; it says nothing about whether a file in scope could be read.
+- **`drft guide --format json`'s workflow steps carry `contract` and `directions`.** `contract` names the command that prints a step's contract, null for a step that runs none. `directions` lists, for the review step, what each `impact` direction lists, and is empty elsewhere. `drft guide --help` lists the commands the new operand accepts.
 
 ### Changed
 
