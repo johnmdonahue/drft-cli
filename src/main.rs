@@ -1241,13 +1241,13 @@ fn impact_seeds(
 }
 
 /// Count the regular files in the graph that no configured graph's `files`
-/// globs match, whose links cannot appear in any result, and say which links a
+/// globs match, whose links no traversal can follow, and say which links a
 /// result may be missing for that reason, so a short or empty list is not read
 /// as complete. Walking inbound or both ways from at least one seed, any such
 /// file may link a seed, parsed or not, so an `unparsed-files` hint names them.
 /// The hint leaves out a seed when no other seed resolved for it to link, since
-/// no file is its own neighbour, though the count keeps it; with none to name,
-/// the hint stays quiet. Walking outbound or both ways, an unparsed seed in the
+/// impact never lists a seed as its own neighbour, though the count keeps it;
+/// with none to name, the hint stays quiet. Walking outbound or both ways, an unparsed seed in the
 /// graph has links of its own that cannot appear, so an `unparsed-seed` hint
 /// names it. A directory or a symlink is never a file a graph would read.
 fn hint_unparsed(
@@ -1308,7 +1308,7 @@ fn hint_unparsed(
                 ),
             )
             .with_next(format!(
-                "search those files directly, for example with grep, for references to the seeds and, past one hop, to the files listed; {NEXT}"
+                "search those files directly, for example with grep, for references to the seeds or to the files listed, and read any listed one for its own references; {NEXT}"
             )),
         );
     }

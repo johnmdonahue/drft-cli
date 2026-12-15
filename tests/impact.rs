@@ -680,7 +680,7 @@ fn files_no_graph_parses_are_named_walking_inbound() {
     let inbound = impact_stderr(dir.path(), &["src.md"]);
     assert!(
         inbound.contains(
-            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (todo.txt), so links written in it cannot appear in this result\n  next: search those files directly, for example with grep, for references to the seeds and, past one hop, to the files listed"
+            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (todo.txt), so links written in it cannot appear in this result\n  next: search those files directly, for example with grep, for references to the seeds or to the files listed, and read any listed one for its own references"
         ),
         "{inbound}"
     );
