@@ -2034,20 +2034,25 @@ fn run_impact(
                 };
                 writeln!(text, "{empty}{qualifier}")?;
             } else {
-                // One relationship per line, in review order. The impacted node
-                // always comes first, so a row reads the same in any direction:
-                // `doc.md:3 → src.md` when the impacted file holds the link,
-                // `src.md ← doc.md:3` when the file linking it is the one nearer
-                // the seeds. The suffix describes the impacted node, and names a
-                // seed as a path the caller passed so its row is not read as a
-                // dependency of the other seeds. Rows come in review-priority
-                // order; the metrics behind it are not reported. Fragments the links carry
-                // follow in brackets; a spelling that differs only by relative
-                // path is left to JSON, since nearly every link from a
-                // subdirectory would carry one.
+                // One edge per line, in review order, always oriented the way
+                // its links run, `doc.md:3 → src.md`, as `edges` orients it:
+                // the file holding the link comes first, with its lines, in
+                // every direction. The suffix gives the impacted node's depth. A
+                // seed's edges all join it to another seed, so its rows say
+                // both ends were passed in. Walking both ways, a link between
+                // two seeds belongs to both entries and is printed once. Rows
+                // come in review-priority order; the metrics behind it are not
+                // reported. Fragments the links carry follow in brackets; a
+                // spelling that differs only by relative path is left to JSON,
+                // since nearly every link from a subdirectory would carry one.
+                let mut printed: std::collections::HashSet<(&str, &str)> =
+                    std::collections::HashSet::new();
                 for i in &impacted {
-                    let seed = if i.seed { ", also passed in" } else { "" };
+                    let seed = if i.seed { ", both passed in" } else { "" };
                     for edge in &i.edges {
+                        if !printed.insert((&edge.source, &edge.target)) {
+                            continue;
+                        }
                         let source = format!(
                             "{}{}",
                             drft::util::one_line(&edge.source),
@@ -2065,12 +2070,11 @@ fn run_impact(
                         } else {
                             format!(" [{}]", drft::util::one_line(&fragments.join(", ")))
                         };
-                        let row = if edge.source == i.node {
-                            format!("{source} → {target}{written}")
-                        } else {
-                            format!("{target} ← {source}{written}")
-                        };
-                        writeln!(text, "{row} (depth {}{seed})", i.depth)?;
+                        writeln!(
+                            text,
+                            "{source} → {target}{written} (depth {}{seed})",
+                            i.depth
+                        )?;
                     }
                 }
                 // Said only when there is something past the bound, so a list

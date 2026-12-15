@@ -255,7 +255,7 @@ pub fn compute(
         }
         edges.sort_by(|a, b| (&a.source, &a.target).cmp(&(&b.source, &b.target)));
         edges.dedup();
-        let fix = fix(graph, node, &edges);
+        let fix = fix(graph, node, seed, &edges);
         // Review priority: transitive dependents divided by depth, plus
         // betweenness. The node key breaks ties.
         let priority = reverse_reach_count(&reverse, node) as f64 / depth as f64
@@ -280,14 +280,21 @@ pub fn compute(
     ranked.into_iter().map(|(_, item)| item).collect()
 }
 
-/// The review instruction for one impacted node, stated as what it links and
-/// what links it, never as who changed what. A path that is not in the graph is
-/// named as such, since there is nothing there to review. It may be missing or
-/// excluded by an ignore rule, and a missing one may be deleted or may never
-/// have existed, so the wording assumes none of these. It says "each link"
-/// rather than counting, because identical links on one line are recorded once.
-/// A URI is not a path, and keeps the ordinary wording.
-fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
+/// The review instruction for one impacted node, stated as what links what,
+/// never as who changed what. A link is a claim its source makes about its
+/// target, so for a target in the graph the instruction is to check the source
+/// against the target, whichever end is the impacted node and whichever way the
+/// walk ran. A seed's edges all join it to another seed, and then either end
+/// may be the one out of date, so the pair is checked against each other,
+/// unless one end is a path not in the graph. The instruction for a live link
+/// names every file rather than using a pronoun, and holds before an edit and
+/// after it. A path that is not in the graph is named as such, since there is
+/// nothing there to review. It may be missing or excluded by an ignore rule,
+/// and a missing one may be deleted or may never have existed, so the wording
+/// assumes none of these. It says "each link" rather than counting, because
+/// identical links on one line are recorded once. A URI is not a path, and
+/// keeps the ordinary wording.
+fn fix(graph: &Graph, node: &str, seed: bool, edges: &[ImpactEdge]) -> String {
     let absent = |path: &str| !crate::util::is_uri(path) && !graph.nodes.contains_key(path);
     let lines = |edges: &[&ImpactEdge]| {
         let mut lines: Vec<usize> = edges.iter().flat_map(|e| e.lines()).collect();
@@ -296,6 +303,28 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
         lines_suffix(&lines)
     };
     let names = |paths: Vec<&str>| paths.join(", ");
+    // What to do about `links` live edges from `holders` to `linked`.
+    let check = |holders: &[&str], linked: &str, links: usize| {
+        if seed && links > 1 {
+            "both ends of each link were passed in, so check each pair against each other"
+                .to_string()
+        } else if seed {
+            format!(
+                "both ends were passed in, so check {} and {linked} against each other",
+                holders[0]
+            )
+        } else {
+            let verb = if holders.len() == 1 {
+                "agrees"
+            } else {
+                "agree"
+            };
+            format!(
+                "check that {} still {verb} with {linked}",
+                holders.join(", ")
+            )
+        }
+    };
     let located = |edges: &[&ImpactEdge]| {
         edges
             .iter()
@@ -310,11 +339,11 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
         .filter(|edge| edge.source == node)
         .partition(|edge| !absent(&edge.target));
     if !live.is_empty() {
+        let targets = names(live.iter().map(|e| e.target.as_str()).collect());
         parts.push(format!(
-            "{} may change — review {node}{} to ensure it still accurately reflects {}",
-            names(live.iter().map(|e| e.target.as_str()).collect()),
+            "{node}{} links {targets} — {}",
             lines(&live),
-            if live.len() == 1 { "it" } else { "them" }
+            check(&[node], &targets, live.len()),
         ));
     }
     // One clause per absent target, since each may be absent for a different
@@ -335,9 +364,11 @@ fn fix(graph: &Graph, node: &str, edges: &[ImpactEdge]) -> String {
                 located(&sources),
             ));
         } else {
+            let holders: Vec<&str> = sources.iter().map(|e| e.source.as_str()).collect();
             parts.push(format!(
-                "{} {verb} {node} — review {node} if a change there relies on what it says",
-                names(sources.iter().map(|e| e.source.as_str()).collect()),
+                "{} {verb} {node} — {}",
+                located(&sources),
+                check(&holders, node, sources.len()),
             ));
         }
     }
@@ -578,10 +609,9 @@ mod tests {
         assert_eq!(impacted.len(), 1);
         assert_eq!(targets(&impacted[0]), vec!["a.md", "b.md"]);
         assert!(!impacted[0].seed);
-        assert!(
-            impacted[0].fix.starts_with("a.md, b.md may change"),
-            "{}",
-            impacted[0].fix
+        assert_eq!(
+            impacted[0].fix,
+            "doc.md links a.md, b.md — check that doc.md still agrees with a.md, b.md"
         );
         // Outbound, the node both seeds link names both.
         let graph = graph_from(&[("a.md", "doc.md"), ("b.md", "doc.md")]);
@@ -598,6 +628,11 @@ mod tests {
             .map(|e| e.source.as_str())
             .collect();
         assert_eq!(sources, vec!["a.md", "b.md"]);
+        // Walking outbound, the file to check is still the one holding the link.
+        assert_eq!(
+            impacted[0].fix,
+            "a.md, b.md link doc.md — check that a.md, b.md still agree with doc.md"
+        );
     }
 
     #[test]
@@ -643,8 +678,34 @@ mod tests {
             for item in &impacted {
                 assert!(item.seed && item.depth == 1, "{label}: {item:?}");
                 assert_eq!(targets(item), vec!["src.md"], "{label}");
+                // Either end may be the one out of date, whichever was reported.
+                assert_eq!(
+                    item.fix,
+                    "doc.md links src.md — both ends were passed in, so check doc.md and src.md against each other",
+                    "{label}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_seed_linking_two_seeds_checks_each_pair() {
+        let graph = graph_from(&[("doc.md", "a.md"), ("doc.md", "b.md")]);
+        let seeds = ["doc.md".to_string(), "a.md".into(), "b.md".into()];
+        let impacted = compute(&graph, &seeds, Direction::Inbound, None);
+        assert_eq!(impacted_nodes(&impacted), vec!["doc.md"]);
+        assert_eq!(
+            impacted[0].fix,
+            "doc.md links a.md, b.md — both ends of each link were passed in, so check each pair against each other"
+        );
+        // The same from the linked side: two seeds linking a third.
+        let graph = graph_from(&[("a.md", "doc.md"), ("b.md", "doc.md")]);
+        let impacted = compute(&graph, &seeds, Direction::Outbound, None);
+        assert_eq!(impacted_nodes(&impacted), vec!["doc.md"]);
+        assert_eq!(
+            impacted[0].fix,
+            "a.md, b.md link doc.md — both ends of each link were passed in, so check each pair against each other"
+        );
     }
 
     #[test]
@@ -694,7 +755,7 @@ mod tests {
         let d = inbound.iter().find(|i| i.node == "dependent.md").unwrap();
         assert_eq!(d.edges[0].lines(), vec![12, 49], "sorted, deduped");
         assert!(
-            d.fix.contains("review dependent.md:12,49"),
+            d.fix.starts_with("dependent.md:12,49 links dep.md"),
             "got: {}",
             d.fix
         );
@@ -706,7 +767,7 @@ mod tests {
         assert_eq!(dep.edges[0].source, "dependent.md");
         assert_eq!(dep.edges[0].lines(), vec![12, 49]);
         assert!(
-            dep.fix.starts_with("dependent.md links dep.md"),
+            dep.fix.starts_with("dependent.md:12,49 links dep.md"),
             "got: {}",
             dep.fix
         );
@@ -821,7 +882,7 @@ mod tests {
         let inbound = compute(&graph, &seeds, Direction::Inbound, None);
         assert_eq!(
             inbound[0].fix,
-            "live.md may change — review doc.md to ensure it still accurately reflects it; gone.md is not in the graph, so doc.md links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
+            "doc.md links live.md — check that doc.md still agrees with live.md; gone.md is not in the graph, so doc.md links a path drft cannot resolve — repair or remove each link to it, or restore the file, unless the path is excluded from the graph on purpose"
         );
         let both_gone = compute(
             &graph,
@@ -846,10 +907,9 @@ mod tests {
             fix("gone.md"),
             "doc.md links gone.md, which is not in the graph — repair or remove each link to it, unless the path is excluded from the graph on purpose"
         );
-        assert!(
-            fix("https://example.com/x").ends_with("if a change there relies on what it says"),
-            "{}",
-            fix("https://example.com/x")
+        assert_eq!(
+            fix("https://example.com/x"),
+            "doc.md links https://example.com/x — check that doc.md still agrees with https://example.com/x"
         );
     }
 }

@@ -541,8 +541,8 @@ fn document_from(mut root: Command, examples: &[&'static str]) -> Result<Guide> 
                 },
                 Step {
                     phase: "review",
-                    command: Some("drft impact - --direction outbound --format json"),
-                    action: "Pass every changed path on stdin; any impact cannot seed is skipped with a hint. Check each changed file against what it links, read every hint, and review every dependent whose current outbound promise the lock will affirm.",
+                    command: Some("drft impact - --direction both --format json"),
+                    action: "Pass every changed path on stdin; any impact cannot seed is skipped with a hint. Act on each listed entry's fix, which says what to check or repair for each link; links written in files no graph parses are not listed. Read every hint, and review every dependent whose current outbound promise the lock will affirm.",
                     widen_with: vec![],
                 },
                 Step {

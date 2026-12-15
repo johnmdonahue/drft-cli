@@ -586,10 +586,11 @@ fn stdin_config_and_stdin_seeds_are_refused_together() {
     assert!(stderr.contains("both read stdin"), "{stderr}");
 }
 
-/// Text names the impacted node first in every direction, and a link's fragment
-/// follows in brackets.
+/// Text writes every row as the link runs, file holding the link first, in every
+/// direction, and a link's fragment follows in brackets. A link between two seeds
+/// says both ends were passed in, and prints once when both entries carry it.
 #[test]
-fn text_rows_lead_with_the_impacted_node() {
+fn text_rows_follow_the_link() {
     let dir = working_set();
     let run = |args: &[&str]| {
         let output = drft_bin()
@@ -607,7 +608,7 @@ fn text_rows_lead_with_the_impacted_node() {
     );
     let outbound = run(&["doc.md", "--direction", "outbound"]);
     assert!(
-        outbound.contains("a.md ← doc.md:5 [#usage] (depth 1)\n"),
+        outbound.contains("doc.md:5 → a.md [#usage] (depth 1)\n"),
         "{outbound}"
     );
     // A fragment-shaped frontmatter value is a whole target, not a fragment.
@@ -622,16 +623,37 @@ fn text_rows_lead_with_the_impacted_node() {
     )
     .unwrap();
     let hash = run(&["note.md", "--direction", "outbound"]);
-    assert!(hash.contains("#overview ← note.md:2 (depth 1"), "{hash}");
+    assert!(hash.contains("note.md:2 → #overview (depth 1"), "{hash}");
     let both = run(&["doc.md", "src.md", "--direction", "both"]);
-    assert!(
-        both.contains("doc.md:3 → src.md (depth 1, also passed in)\n"),
+    assert_eq!(
+        both.matches("doc.md:3 → src.md (depth 1, both passed in)\n")
+            .count(),
+        1,
         "{both}"
     );
-    assert!(
-        both.contains("src.md ← doc.md:3 (depth 1, also passed in)\n"),
-        "{both}"
-    );
+    let json: serde_json::Value = serde_json::from_str(&run(&[
+        "doc.md",
+        "src.md",
+        "--direction",
+        "both",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    let seeds: Vec<_> = json["impacted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["seed"] == true)
+        .collect();
+    assert_eq!(seeds.len(), 2, "{json}");
+    for entry in seeds {
+        assert_eq!(
+            entry["fix"],
+            "doc.md:3 links src.md — both ends were passed in, so check doc.md and src.md against each other",
+            "{json}"
+        );
+    }
 }
 
 /// A seed no graph parses, beside other files no graph parses, is named: links in
