@@ -285,12 +285,12 @@ pub fn compute(
 /// target, so for a target in the graph the instruction is to check the source
 /// against the target, whichever end is the impacted node and whichever way the
 /// walk ran. A seed's edges all join it to another seed, and then either end
-/// may be the one out of date, so a pair whose ends are both in the graph is
-/// checked against each other. The instruction for a live link names every
-/// file rather than using a pronoun, and holds before an edit and after it. A
-/// path that is not in the graph is named as such, since there is nothing
-/// there to review. It may be missing or excluded by an ignore rule, and a
-/// missing one may be deleted or may never have existed, so the wording
+/// may be the one out of date, so the pair is checked against each other,
+/// unless one end is a path not in the graph. The instruction for a live link
+/// names every file rather than using a pronoun, and holds before an edit and
+/// after it. A path that is not in the graph is named as such, since there is
+/// nothing there to review. It may be missing or excluded by an ignore rule,
+/// and a missing one may be deleted or may never have existed, so the wording
 /// assumes none of these. It says "each link" rather than counting, because
 /// identical links on one line are recorded once. A URI is not a path, and
 /// keeps the ordinary wording.
