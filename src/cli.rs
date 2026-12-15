@@ -143,7 +143,25 @@ pub enum Commands {
     /// Check the composed graph against the lockfile for drift and structural findings
     Check,
 
-    /// Describe this installed binary's operational contract
+    /// Describe this installed binary's workflow and command contracts
+    Guide {
+        /// Print one command's contract instead of the workflow and command list
+        command: Option<GuideCommand>,
+    },
+}
+
+/// A command `guide` can describe; the guide refuses to build when these and the
+/// visible commands differ.
+#[derive(Clone, Copy, ValueEnum)]
+pub enum GuideCommand {
+    Init,
+    Config,
+    Lock,
+    Graph,
+    Impact,
+    Nodes,
+    Edges,
+    Check,
     Guide,
 }
 

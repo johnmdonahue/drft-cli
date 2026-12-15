@@ -19,7 +19,7 @@ Or download a prebuilt binary from [GitHub Releases](https://github.com/johnmdon
 
 The binary is called `drft`.
 
-Run `drft guide` for the installed binary's edit workflow and command contracts, or `drft guide --format json` for structured guidance. It works without a repository or configuration file.
+Run `drft guide` for the installed binary's edit workflow, `drft guide <command>` for one command's contract, or `drft guide --format json` for the complete contract as structured data. It works without a repository or configuration file.
 
 ## Quick start
 
