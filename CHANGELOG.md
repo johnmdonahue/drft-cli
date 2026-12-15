@@ -2,6 +2,19 @@
 
 All notable changes to drft are documented here.
 
+## 0.24.0 (2026-12-14)
+
+### Breaking changes
+
+- **`drft impact`'s text rows follow each link's direction.** Every row is `source:lines → target`, in every direction, as `drft edges` orients its edges. Walking outbound, rows used to put the linked file first, `target ← source:lines`. A link between two files the caller passed ends `both passed in`, in place of `also passed in`, and `--direction both` prints it once.
+- **`drft impact`'s `fix` says which file to check against which.** For a link to a path in the graph, `fix` names the file holding it and the path it links, then says to check the first against the second, whichever way the walk ran: `guide/setup.md:3 links spec/auth.md — check that guide/setup.md still agrees with spec/auth.md`. Inbound it used to say the linked path "may change"; outbound it said to review the linked path "if a change there relies on what it says". Where both ends were passed in, it says to check them against each other. The wording for a path not in the graph is unchanged.
+
+### Changed
+
+- **`drft guide`'s workflow runs `impact` after editing.** The review step runs `drft impact - --direction both --format json` with the changed paths on stdin, so a path `impact` cannot seed is skipped with a hint, and says to act on each listed entry's `fix`.
+- **`drft --help` describes both directions of `impact`.** Its summary and the `--direction` help say what inbound, outbound, and both list.
+- **`drft guide` and `docs/reading.md` say which seed `impact` reports in each direction.** Walking inbound, a seed linking another seed; outbound, a seed another seed links; both ways, either. Behavior is unchanged.
+
 ## 0.23.0 (2026-12-13)
 
 ### Breaking changes
