@@ -1294,16 +1294,16 @@ fn hint_unparsed(
         if count > NAMED {
             write!(names, ", and {} more", count - NAMED)?;
         }
-        let (files, verb, them) = if count == 1 {
-            ("file", "is", "it")
+        let (files, them) = if count == 1 {
+            ("file", "it")
         } else {
-            ("files", "are", "them")
+            ("files", "them")
         };
         hints.push(
             Hint::new(
                 "unparsed-files",
                 format!(
-                    "{count} {files} in the graph {verb} parsed by no configured graph ({names}), so links written in {them} cannot appear in this result"
+                    "no configured graph's `files` globs match {count} {files} ({names}), so links written in {them} cannot appear in this result"
                 ),
             )
             .with_next(format!(

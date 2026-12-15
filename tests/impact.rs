@@ -680,7 +680,7 @@ fn files_no_graph_parses_are_named_walking_inbound() {
     let inbound = impact_stderr(dir.path(), &["src.md"]);
     assert!(
         inbound.contains(
-            "hint[unparsed-files]: 1 file in the graph is parsed by no configured graph (todo.txt), so links written in it cannot appear in this result\n  next: search those files for references to the seeds directly"
+            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (todo.txt), so links written in it cannot appear in this result\n  next: search those files for references to the seeds directly"
         ),
         "{inbound}"
     );
@@ -707,7 +707,7 @@ fn files_no_graph_parses_are_named_walking_inbound() {
     let message = v["hints"][0]["message"].as_str().unwrap();
     assert!(
         message.starts_with(
-            "6 files in the graph are parsed by no configured graph (a.rs, b.rs, c.rs, d.rs, e.rs, and 1 more), so links written in them"
+            "no configured graph's `files` globs match 6 files (a.rs, b.rs, c.rs, d.rs, e.rs, and 1 more), so links written in them"
         ),
         "{message}"
     );
@@ -728,7 +728,7 @@ fn an_unparsed_seed_is_named_for_what_it_could_link() {
     let beside = impact_stderr(dir.path(), &["lib.rs", "src.md"]);
     assert!(
         beside.contains(
-            "hint[unparsed-files]: 1 file in the graph is parsed by no configured graph (lib.rs)"
+            "hint[unparsed-files]: no configured graph's `files` globs match 1 file (lib.rs)"
         ),
         "{beside}"
     );
@@ -745,7 +745,7 @@ fn an_unparsed_seed_is_named_for_what_it_could_link() {
     assert!(!parsed.contains("unparsed-seed"), "{parsed}");
 
     let both = impact_stderr(dir.path(), &["lib.rs", "src.md", "--direction", "both"]);
-    assert!(both.contains("hint[unparsed-files]: 1 file"), "{both}");
+    assert!(both.contains("match 1 file (lib.rs)"), "{both}");
     assert_eq!(both.matches("hint[unparsed-seed]: ").count(), 1, "{both}");
     assert!(both.contains("hint[unparsed-seed]: lib.rs ("), "{both}");
 
