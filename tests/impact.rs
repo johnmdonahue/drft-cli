@@ -631,6 +631,29 @@ fn text_rows_follow_the_link() {
         1,
         "{both}"
     );
+    let json: serde_json::Value = serde_json::from_str(&run(&[
+        "doc.md",
+        "src.md",
+        "--direction",
+        "both",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    let seeds: Vec<_> = json["impacted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["seed"] == true)
+        .collect();
+    assert_eq!(seeds.len(), 2, "{json}");
+    for entry in seeds {
+        assert_eq!(
+            entry["fix"],
+            "doc.md:3 links src.md — both ends were passed in, so check doc.md and src.md against each other",
+            "{json}"
+        );
+    }
 }
 
 /// A seed no graph parses, beside other files no graph parses, is named: links in

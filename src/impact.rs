@@ -282,17 +282,17 @@ pub fn compute(
 
 /// The review instruction for one impacted node, stated as what links what,
 /// never as who changed what. A link is a claim its source makes about its
-/// target, so the instruction is always to check the source against the
-/// target, whichever end is the impacted node and whichever way the walk ran.
-/// A seed's edges all join it to another seed, and then either end may be the
-/// one out of date, so they are checked against each other. The instruction
-/// for a live link names every file rather than using a pronoun, and holds
-/// before an edit and after it. A path that is not in the graph is named as
-/// such, since there is nothing there to review. It may be missing or excluded
-/// by an ignore rule, and a missing one may be deleted or may never have
-/// existed, so the wording assumes none of these. It says "each link" rather
-/// than counting, because identical links on one line are recorded once. A URI
-/// is not a path, and keeps the ordinary wording.
+/// target, so for a target in the graph the instruction is to check the source
+/// against the target, whichever end is the impacted node and whichever way the
+/// walk ran. A seed's edges all join it to another seed, and then either end
+/// may be the one out of date, so such a pair is checked against each other.
+/// The instruction for a live link names every file rather than using a
+/// pronoun, and holds before an edit and after it. A path that is not in the
+/// graph is named as such, since there is nothing there to review. It may be
+/// missing or excluded by an ignore rule, and a missing one may be deleted or
+/// may never have existed, so the wording assumes none of these. It says "each
+/// link" rather than counting, because identical links on one line are recorded
+/// once. A URI is not a path, and keeps the ordinary wording.
 fn fix(graph: &Graph, node: &str, seed: bool, edges: &[ImpactEdge]) -> String {
     let absent = |path: &str| !crate::util::is_uri(path) && !graph.nodes.contains_key(path);
     let lines = |edges: &[&ImpactEdge]| {
