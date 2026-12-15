@@ -285,14 +285,14 @@ pub fn compute(
 /// target, so the instruction is always to check the source against the
 /// target, whichever end is the impacted node and whichever way the walk ran.
 /// A seed's edges all join it to another seed, and then either end may be the
-/// one out of date, so they are checked against each other. The wording names
-/// every file rather than using a pronoun, and holds before an edit and after
-/// it. A path that is not in the graph is named as such, since there is
-/// nothing there to review. It may be missing or excluded by an ignore rule,
-/// and a missing one may be deleted or may never have existed, so the wording
-/// assumes none of these. It says "each link" rather than counting, because
-/// identical links on one line are recorded once. A URI is not a path, and
-/// keeps the ordinary wording.
+/// one out of date, so they are checked against each other. The instruction
+/// for a live link names every file rather than using a pronoun, and holds
+/// before an edit and after it. A path that is not in the graph is named as
+/// such, since there is nothing there to review. It may be missing or excluded
+/// by an ignore rule, and a missing one may be deleted or may never have
+/// existed, so the wording assumes none of these. It says "each link" rather
+/// than counting, because identical links on one line are recorded once. A URI
+/// is not a path, and keeps the ordinary wording.
 fn fix(graph: &Graph, node: &str, seed: bool, edges: &[ImpactEdge]) -> String {
     let absent = |path: &str| !crate::util::is_uri(path) && !graph.nodes.contains_key(path);
     let lines = |edges: &[&ImpactEdge]| {
@@ -696,6 +696,14 @@ mod tests {
         assert_eq!(
             impacted[0].fix,
             "doc.md links a.md, b.md — both ends of each link were passed in, so check each pair against each other"
+        );
+        // The same from the linked side: two seeds linking a third.
+        let graph = graph_from(&[("a.md", "doc.md"), ("b.md", "doc.md")]);
+        let impacted = compute(&graph, &seeds, Direction::Outbound, None);
+        assert_eq!(impacted_nodes(&impacted), vec!["doc.md"]);
+        assert_eq!(
+            impacted[0].fix,
+            "a.md, b.md link doc.md — both ends of each link were passed in, so check each pair against each other"
         );
     }
 

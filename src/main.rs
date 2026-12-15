@@ -2034,10 +2034,10 @@ fn run_impact(
                 };
                 writeln!(text, "{empty}{qualifier}")?;
             } else {
-                // One link per line, in review order, always written the way
-                // the link runs, `doc.md:3 → src.md`, as `edges` writes it: the
-                // file holding the link comes first, with its lines, in every
-                // direction. The suffix gives the impacted node's depth. A
+                // One edge per line, in review order, always oriented the way
+                // its links run, `doc.md:3 → src.md`, as `edges` orients it:
+                // the file holding the link comes first, with its lines, in
+                // every direction. The suffix gives the impacted node's depth. A
                 // seed's edges all join it to another seed, so its rows say
                 // both ends were passed in. Walking both ways, a link between
                 // two seeds belongs to both entries and is printed once. Rows
