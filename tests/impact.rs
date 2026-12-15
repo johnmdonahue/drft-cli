@@ -656,152 +656,105 @@ fn text_rows_follow_the_link() {
     }
 }
 
-/// A seed no graph parses, beside other files no graph parses, is named: links in
-/// those files cannot appear, so the result is not complete. One hint per such
-/// seed, a deleted one included, each with its advice.
-#[test]
-fn an_unparsed_seed_beside_other_unparsed_files_is_hinted() {
-    let dir = working_set();
-    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
-    fs::write(dir.path().join("main.rs"), "fn main() { lib::f() }\n").unwrap();
-    fs::write(dir.path().join("util.rs"), "\n").unwrap();
-    fs::write(dir.path().join("doc.md"), "[lib](lib.rs) [old](old.rs)\n").unwrap();
-    fs::create_dir(dir.path().join("sub")).unwrap();
-    fs::write(dir.path().join("sub/note.md"), "[lib](../lib.rs)\n").unwrap();
+fn impact_stderr(root: &std::path::Path, args: &[&str]) -> String {
     let output = drft_bin()
-        .args(["-C", dir.path().to_str().unwrap()])
-        .args(["impact", "lib.rs", "old.rs", "src.md", "sub"])
+        .args(["-C", root.to_str().unwrap(), "impact"])
+        .args(args)
         .output()
         .unwrap();
     assert!(output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Walking inbound, every file no graph parses is named whatever the seeds, since
+/// any of them may link a parsed seed and its links cannot appear. JSON counts
+/// them in every direction, so 0 means every file was read.
+#[test]
+fn files_no_graph_parses_are_named_walking_inbound() {
+    let dir = working_set();
+    let quiet = impact_stderr(dir.path(), &["src.md"]);
+    assert!(!quiet.contains("unparsed"), "{quiet}");
+    assert_eq!(impact_json(dir.path(), &["src.md"])["unparsed"], 0);
+
+    fs::write(dir.path().join("todo.txt"), "[src](src.md)\n").unwrap();
+    let inbound = impact_stderr(dir.path(), &["src.md"]);
     assert!(
-        stderr.contains(
-            "hint[unparsed-seed]: lib.rs (no configured graph parses this file or 2 other files in the graph (main.rs, util.rs), so"
+        inbound.contains(
+            "hint[unparsed-files]: 1 file in the graph is parsed by no configured graph (todo.txt), so links written in it cannot appear in this result\n  next: search those files for references to the seeds directly"
         ),
-        "{stderr}"
+        "{inbound}"
     );
-    assert!(stderr.contains("hint[unparsed-seed]: old.rs ("), "{stderr}");
-    assert!(!stderr.contains("unparsed-seed]: src.md"), "{stderr}");
-    // A directory is never a file a graph would read.
-    assert!(!stderr.contains("unparsed-seed]: sub"), "{stderr}");
-    assert_eq!(
-        stderr.matches("next: search those files").count(),
-        2,
-        "{stderr}"
-    );
-    let v = impact_json(dir.path(), &["lib.rs"]);
-    assert_eq!(v["hints"][0]["name"], "unparsed-seed", "{v}");
-    assert_eq!(v["hints"][0]["locus"], "lib.rs", "{v}");
-    // A long list names the first few and counts the rest.
-    for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+    let v = impact_json(dir.path(), &["src.md"]);
+    assert_eq!(v["unparsed"], 1, "{v}");
+    assert_eq!(v["hints"][0]["name"], "unparsed-files", "{v}");
+    assert!(v["hints"][0]["locus"].is_null(), "{v}");
+    // Outbound, another file's links are never followed, so only the count is left.
+    let v = impact_json(dir.path(), &["src.md", "--direction", "outbound"]);
+    assert_eq!(v["unparsed"], 1, "{v}");
+    assert_eq!(v["hints"], serde_json::json!([]), "{v}");
+    let both = impact_json(dir.path(), &["src.md", "--direction", "both"]);
+    assert_eq!(both["hints"][0]["name"], "unparsed-files", "{both}");
+
+    // A long list names the first few and counts the rest. A directory is never
+    // a file a graph would read.
+    for name in ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"] {
         fs::write(dir.path().join(name), "\n").unwrap();
     }
-    let v = impact_json(dir.path(), &["lib.rs"]);
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/note.md"), "# Note\n").unwrap();
+    let v = impact_json(dir.path(), &["src.md"]);
+    assert_eq!(v["unparsed"], 6, "{v}");
     let message = v["hints"][0]["message"].as_str().unwrap();
     assert!(
-        message
-            .contains("6 other files in the graph (a.rs, b.rs, c.rs, d.rs, main.rs, and 1 more)"),
+        message.starts_with(
+            "6 files in the graph are parsed by no configured graph (a.rs, b.rs, c.rs, d.rs, e.rs, and 1 more), so links written in them"
+        ),
         "{message}"
     );
 }
 
-/// Passing a file does not make drft read it, so another unparsed seed is still a
-/// file whose links cannot appear, and each names the other. Walking outbound, an
-/// unparsed seed's own links are what is missing, whatever else is parsed.
+/// A seed no graph parses is named among the unparsed files only when another
+/// seed could be what it links, since no file is its own neighbour. Walking
+/// outbound, its own links are what is missing, so `unparsed-seed` names it
+/// while it is in the graph.
 #[test]
-fn unparsed_seeds_name_each_other_and_outbound_names_the_seed() {
+fn an_unparsed_seed_is_named_for_what_it_could_link() {
     let dir = working_set();
     fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
-    fs::write(dir.path().join("main.rs"), "fn main() { lib::f() }\n").unwrap();
-    let run = |args: &[&str]| {
-        let output = drft_bin()
-            .args(["-C", dir.path().to_str().unwrap(), "impact"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        String::from_utf8_lossy(&output.stderr).into_owned()
-    };
-    let both = run(&["lib.rs", "main.rs"]);
+    let alone = impact_stderr(dir.path(), &["lib.rs"]);
+    assert!(!alone.contains("unparsed"), "{alone}");
+    assert_eq!(impact_json(dir.path(), &["lib.rs"])["unparsed"], 1);
+
+    let beside = impact_stderr(dir.path(), &["lib.rs", "src.md"]);
     assert!(
-        both.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file or 1 other file in the graph (main.rs), so"),
-        "{both}"
-    );
-    assert!(
-        both.contains("hint[unparsed-seed]: main.rs (no configured graph parses this file or 1 other file in the graph (lib.rs), so"),
-        "{both}"
-    );
-    // Outbound, the other unparsed files hold no link the walk would follow.
-    let beside = run(&["lib.rs", "--direction", "outbound"]);
-    assert!(
-        beside.contains("links written in it cannot appear"),
+        beside.contains(
+            "hint[unparsed-files]: 1 file in the graph is parsed by no configured graph (lib.rs)"
+        ),
         "{beside}"
     );
-    assert!(!beside.contains("(main.rs)"), "{beside}");
-    // Both ways, neither the seed's own links nor the others' can appear, and the
-    // advice names each seed, so every hint carries it.
-    let either = run(&["lib.rs", "main.rs", "--direction", "both"]);
-    assert!(
-        either.contains("1 other file in the graph (main.rs)"),
-        "{either}"
-    );
-    assert_eq!(
-        either
-            .matches("next: read this file for its own references, and search the others")
-            .count(),
-        2,
-        "{either}"
-    );
-    fs::remove_file(dir.path().join("main.rs")).unwrap();
-    let outbound = run(&["lib.rs", "--direction", "outbound"]);
-    assert!(
-        outbound.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file, so links written in it cannot appear"),
-        "{outbound}"
-    );
-    assert!(
-        outbound.contains("next: read this file for its references"),
-        "{outbound}"
-    );
-    let inbound = run(&["lib.rs"]);
-    assert!(!inbound.contains("unparsed-seed"), "{inbound}");
-    // A deleted seed has no links of its own left to miss.
-    fs::write(dir.path().join("doc.md"), "[old](old.rs)\n").unwrap();
-    let deleted = run(&["old.rs", "--direction", "outbound"]);
-    assert!(!deleted.contains("unparsed-seed"), "{deleted}");
-}
+    assert!(!beside.contains("unparsed-seed"), "{beside}");
 
-/// Walking inbound, the hint stays quiet for a parsed seed, and for an unparsed
-/// seed when every other file in the graph is parsed, since nothing unseen
-/// remains to link it.
-#[test]
-fn the_unparsed_seed_hint_is_quiet_when_nothing_is_unseen() {
-    let dir = working_set();
-    fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
-    fs::write(dir.path().join("doc.md"), "[lib](lib.rs)\n").unwrap();
-    // A directory no glob matches holds no links, so it is not unseen.
-    fs::create_dir(dir.path().join("notes")).unwrap();
-    fs::write(dir.path().join("notes/n.md"), "# N\n").unwrap();
-    let run = |seed: &str| {
-        let output = drft_bin()
-            .args(["-C", dir.path().to_str().unwrap(), "impact", seed])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        String::from_utf8_lossy(&output.stderr).into_owned()
-    };
-    let alone = run("lib.rs");
-    assert!(!alone.contains("unparsed-seed"), "{alone}");
-    fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
-    let parsed = run("src.md");
+    let outbound = impact_stderr(dir.path(), &["lib.rs", "--direction", "outbound"]);
+    assert!(
+        outbound.contains("hint[unparsed-seed]: lib.rs (no configured graph parses this file, so links written in it cannot appear in this result)\n  next: read this file for its references directly"),
+        "{outbound}"
+    );
+    assert!(!outbound.contains("unparsed-files"), "{outbound}");
+    // A parsed seed has links of its own to show.
+    let parsed = impact_stderr(dir.path(), &["src.md", "--direction", "outbound"]);
     assert!(!parsed.contains("unparsed-seed"), "{parsed}");
-    fs::write(
-        common::config_path(dir.path()),
-        "[graphs.markdown]\nparser = \"markdown\"\nfiles = [\"**/*\"]\n",
-    )
-    .unwrap();
-    let every_file = run("lib.rs");
-    assert!(!every_file.contains("unparsed-seed"), "{every_file}");
+
+    let both = impact_stderr(dir.path(), &["lib.rs", "src.md", "--direction", "both"]);
+    assert!(both.contains("hint[unparsed-files]: 1 file"), "{both}");
+    assert_eq!(both.matches("hint[unparsed-seed]: ").count(), 1, "{both}");
+    assert!(both.contains("hint[unparsed-seed]: lib.rs ("), "{both}");
+
+    // A deleted seed has no links of its own left to miss, and is no file in the
+    // graph.
+    fs::write(dir.path().join("doc.md"), "[old](old.rs)\n").unwrap();
+    let deleted = impact_stderr(dir.path(), &["old.rs", "--direction", "both"]);
+    assert!(!deleted.contains("unparsed-seed"), "{deleted}");
+    assert!(!deleted.contains("old.rs)"), "{deleted}");
 }
 
 /// Each path that is not in the graph gets its own clause, carrying the lines of

@@ -795,5 +795,7 @@ fn impact_with_a_named_configuration_reports_structure_without_history() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let document = json(&output.stdout);
     assert_eq!(names(&document["diagnostics"]), ["unresolved-edge"]);
-    assert_eq!(document["hints"], serde_json::json!([]));
+    // No history hint, such as `unparseable-lock`. `spec.toml` itself is a file
+    // no graph parses, which walking inbound may link a seed.
+    assert_eq!(names(&document["hints"]), ["unparsed-files"]);
 }
