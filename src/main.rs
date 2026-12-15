@@ -1247,9 +1247,10 @@ fn impact_seeds(
 /// file may link a seed, parsed or not, so an `unparsed-files` hint names them.
 /// The hint leaves out a seed when no other seed resolved for it to link, since
 /// impact never lists a seed as its own neighbour, though the count keeps it;
-/// with none to name, the hint stays quiet. Walking outbound or both ways, an unparsed seed in the
-/// graph has links of its own that cannot appear, so an `unparsed-seed` hint
-/// names it. A directory or a symlink is never a file a graph would read.
+/// with none to name, the hint stays quiet. Walking outbound or both ways, an
+/// unparsed seed in the graph has links of its own that cannot appear, so an
+/// `unparsed-seed` hint names it. A directory or a symlink is never a file a
+/// graph would read.
 fn hint_unparsed(
     composed: &drft::model::Graph,
     config: &Config,
