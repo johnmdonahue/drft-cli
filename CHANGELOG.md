@@ -2,6 +2,16 @@
 
 All notable changes to drft are documented here.
 
+## Unreleased
+
+### Breaking changes
+
+- **`drft guide` prints the workflow, and `drft guide <command>` prints one command's contract.** Text without a command prints the workflow, the exit codes, and each command's name, summary, and `drft guide <command>`, in place of every command's contract. `drft guide <command>` prints that command's contract in text or JSON, under `command`. `drft guide --format json` still prints the complete contract. Each workflow step that runs a command names its contract. The guide's schema version is unchanged.
+
+### Changed
+
+- **`drft guide`'s review step says which `impact` direction answers which question**: inbound lists files that link a changed file, outbound lists what a changed file links, URLs and paths not in the graph included, and both lists links in either direction in one result. It says `fix` is in the JSON result.
+
 ## 0.24.0 (2026-12-14)
 
 ### Breaking changes

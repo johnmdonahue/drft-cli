@@ -369,18 +369,26 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
     let cli = Cli::parse_from(invocation.argv().iter().cloned());
 
     // Compiled guidance is available even outside a repository or with an invalid -C.
-    if matches!(cli.command, Commands::Guide) {
+    if let Commands::Guide { command } = cli.command {
         let document = guide::document()?;
-        return match cli.format {
-            OutputFormat::Json => policy::emit_json(&document, |text| {
+        return match (cli.format, command) {
+            (OutputFormat::Json, None) => policy::emit_json(&document, |text| {
                 write_stdout(text, UsageOutputMode::Json, invocation)
             }),
-            OutputFormat::Text => {
-                write_stdout(
-                    &guide::render_text(&document)?,
-                    UsageOutputMode::Text,
-                    invocation,
-                )?;
+            (OutputFormat::Json, Some(command)) => {
+                policy::emit_json(&document.command(command)?, |text| {
+                    write_stdout(text, UsageOutputMode::Json, invocation)
+                })
+            }
+            (OutputFormat::Text, scope) => {
+                let text = match scope {
+                    None => guide::render_text("drft operational guide", &document.overview())?,
+                    Some(command) => guide::render_text(
+                        &format!("drft operational guide: {}", guide::command_name(command)),
+                        &document.command(command)?,
+                    )?,
+                };
+                write_stdout(&text, UsageOutputMode::Text, invocation)?;
                 Ok(ExitStatus::Success.code())
             }
         };
@@ -506,7 +514,7 @@ fn try_main(hints: &mut Hints, invocation: &mut Invocation) -> Result<i32> {
             cli.format,
             cli.color,
         ),
-        Commands::Guide => unreachable!("guide dispatches before filesystem access"),
+        Commands::Guide { .. } => unreachable!("guide dispatches before filesystem access"),
     };
 
     // A hint that reached nobody is worse than no hint, so delivery is tracked
@@ -574,7 +582,7 @@ fn usage_command(command: &Commands) -> Option<UsageCommand> {
         Commands::Edges { .. } => UsageCommand::Edges,
         Commands::Impact { .. } => UsageCommand::Impact,
         Commands::Lock { .. } => UsageCommand::Lock,
-        Commands::Init | Commands::Config { .. } | Commands::Guide => return None,
+        Commands::Init | Commands::Config { .. } | Commands::Guide { .. } => return None,
     })
 }
 

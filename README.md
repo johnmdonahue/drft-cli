@@ -19,7 +19,7 @@ Or download a prebuilt binary from [GitHub Releases](https://github.com/johnmdon
 
 The binary is called `drft`.
 
-Run `drft guide` for the installed binary's edit workflow and command contracts, or `drft guide --format json` for structured guidance. It works without a repository or configuration file.
+Run `drft guide` for the installed binary's edit workflow, `drft guide <command>` for one command's contract, or `drft guide --format json` for the complete contract as structured data. It works without a repository or configuration file.
 
 ## Quick start
 
@@ -64,7 +64,7 @@ All rules default to `warn`. Override to `error` for CI enforcement or `off` to 
 
 The whole-graph lock is `drft lock --all`. `drft lock` with no paths errors (exit 2), so a scoped invocation whose shell expansion came back empty fails instead of widening to every node.
 
-All commands accept `--format json`; `init` emits no success document. Run `drft --help` for flags or `drft guide` for workflow and output contracts.
+All commands accept `--format json`; `init` emits no success document. Run `drft --help` for flags, `drft guide` for the workflow, or `drft guide <command>` for a command's output contract.
 
 `drft impact` reports the files that name the seed **directly** — one hop. That is the question an edit asks: each hit is a promise someone wrote down, so it lands a specific thing to check. Results come in review-priority order. The nodes past that hop are counted rather than listed: JSON's `beyond_depth` is how many `--depth all` would add, and text says so in a line after the results when there are any. Widen with `--depth <n>` when a hit turns out to restate the change, or `--depth all` for the full reachable set — what a rename sweep wants.
 

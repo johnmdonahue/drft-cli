@@ -1,10 +1,10 @@
 //! Installed-binary guidance, joining clap syntax with exhaustive operational metadata.
 use anyhow::{Context, Result, ensure};
-use clap::{Arg, ArgAction, Command, CommandFactory, Parser};
+use clap::{Arg, ArgAction, Command, CommandFactory, Parser, ValueEnum};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::cli::{Cli, Commands};
+use crate::cli::{Cli, Commands, Direction, GuideCommand};
 use crate::policy::{ExitStatus, OUTPUT_GUARD, OutputGuard, ResultShape};
 
 #[derive(Serialize)]
@@ -32,7 +32,14 @@ struct Step {
     phase: &'static str,
     command: Option<&'static str>,
     action: &'static str,
+    directions: Vec<DirectionUse>,
+    contract: Option<&'static str>,
     widen_with: Vec<&'static str>,
+}
+#[derive(Serialize)]
+struct DirectionUse {
+    direction: String,
+    lists: &'static str,
 }
 #[derive(Serialize)]
 struct ExitCode {
@@ -101,6 +108,99 @@ struct SuccessDocument {
     fields: Vec<&'static str>,
 }
 
+/// What `drft guide` prints as text without a command: the workflow, exit codes,
+/// and where each command's contract is.
+#[derive(Serialize)]
+pub struct Overview<'a> {
+    schema_version: &'static str,
+    drft_version: &'static str,
+    schema_policy: &'static str,
+    workflow: &'a Workflow,
+    exit_codes: &'a [ExitCode],
+    commands: Vec<CommandSummary<'a>>,
+    contracts: &'static str,
+}
+#[derive(Serialize)]
+struct CommandSummary<'a> {
+    name: &'a str,
+    summary: &'a str,
+    contract: String,
+}
+
+/// One command's contract, the same in text and JSON.
+#[derive(Serialize)]
+pub struct CommandContract<'a> {
+    schema_version: &'static str,
+    drft_version: &'static str,
+    schema_policy: &'static str,
+    command: &'a CommandGuide,
+}
+
+const SCHEMA_VERSION: &str = "drft-guide/1";
+const SCHEMA_POLICY: &str = "Unknown schema versions require a hard consumer stop. The binary version is informational and does not substitute for the schema version.";
+
+impl Guide {
+    pub fn overview(&self) -> Overview<'_> {
+        Overview {
+            schema_version: self.schema_version,
+            drft_version: self.drft_version,
+            schema_policy: self.schema_policy,
+            workflow: &self.workflow,
+            exit_codes: &self.exit_codes,
+            commands: self
+                .commands
+                .iter()
+                .map(|c| CommandSummary {
+                    name: &c.name,
+                    summary: &c.syntax.summary,
+                    contract: format!("drft guide {}", c.name),
+                })
+                .collect(),
+            contracts: "drft guide <command> prints one command's contract; drft guide --format json prints every contract, with global controls and output channels.",
+        }
+    }
+
+    pub fn command(&self, command: GuideCommand) -> Result<CommandContract<'_>> {
+        let name = command_name(command);
+        let command = self
+            .commands
+            .iter()
+            .find(|c| c.name == name)
+            .with_context(|| format!("guide has no record for {name}"))?;
+        Ok(CommandContract {
+            schema_version: self.schema_version,
+            drft_version: self.drft_version,
+            schema_policy: self.schema_policy,
+            command,
+        })
+    }
+}
+
+pub fn command_name(command: GuideCommand) -> String {
+    command
+        .to_possible_value()
+        .map(|v| v.get_name().to_owned())
+        .unwrap_or_default()
+}
+
+fn direction_use(direction: Direction) -> DirectionUse {
+    DirectionUse {
+        direction: direction
+            .to_possible_value()
+            .map(|v| v.get_name().to_owned())
+            .unwrap_or_default(),
+        lists: match direction {
+            Direction::Inbound => {
+                "Files that link a changed file; each may no longer agree with your edit. The default."
+            }
+            Direction::Outbound => {
+                "What a changed file links, including URLs and paths not in the graph; each entry's fix says what to check or repair."
+            }
+            Direction::Both => "Links into and out of a changed file, in one result.",
+        },
+    }
+}
+
 // These are examples, not a parallel declaration of command syntax. Parsing them
 // produces the enum values consumed by the exhaustive operational match below.
 const EXAMPLES: &[&str] = &[
@@ -112,7 +212,7 @@ const EXAMPLES: &[&str] = &[
     "drft nodes docs/ --namespace frontmatter --field purpose --format json",
     "drft edges docs/guide.md --namespace markdown --field line --format json",
     "drft check --format json",
-    "drft guide --format json",
+    "drft guide impact",
 ];
 
 fn semantics(argument: &'static str, kind: &'static str, meaning: &'static str) -> Semantics {
@@ -258,14 +358,21 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 "With the global config control, no baseline is read: history rules and no-baseline are not evaluated, a history rule promoted to error raises a hint, and no-baseline promoted to error exits 2.",
             ];
         }
-        Commands::Guide => {
+        Commands::Guide { .. } => {
             record.role = "describe-installed-binary";
             record.reads = vec!["compiled-command-metadata", "compiled-operational-contract"];
+            record.operands.push(semantics(
+                "command",
+                "guide-scope",
+                "A command whose contract to print, in text or JSON.",
+            ));
             record.success_document = Some(SuccessDocument {
                 kind: "this-contract",
                 fields: vec![],
             });
             record.boundary = vec![
+                "Without a command, text prints the workflow, exit codes, and each command's name, summary, and contract command, and JSON prints the complete contract, including global controls and output channels.",
+                "With a command, text and JSON print that command's contract and nothing else.",
                 "Requires no repository or config.",
                 "Does not walk the repository, load .drft/config.toml or a named configuration, read .drft/lock.toml, or build the graph.",
             ];
@@ -515,40 +622,61 @@ fn document_from(mut root: Command, examples: &[&'static str]) -> Result<Guide> 
         actual == expected && actual.len() == commands.len(),
         "guide operational records must cover every visible command exactly once"
     );
+    let describable: std::collections::BTreeSet<_> = GuideCommand::value_variants()
+        .iter()
+        .map(|&c| command_name(c))
+        .collect();
+    ensure!(
+        describable == expected,
+        "guide's command operand must accept every visible command and nothing else"
+    );
     Ok(Guide {
-        schema_version: "drft-guide/1",
+        schema_version: SCHEMA_VERSION,
         drft_version: env!("CARGO_PKG_VERSION"),
-        schema_policy: "Unknown schema versions require a hard consumer stop. The binary version is informational and does not substitute for the schema version.",
+        schema_policy: SCHEMA_POLICY,
         workflow: Workflow {
             steps: vec![
                 Step {
                     phase: "before-edit",
                     command: Some("drft impact <path>... --format json"),
                     action: "Review direct dependents before editing.",
+                    directions: vec![],
+                    contract: Some("drft guide impact"),
                     widen_with: vec!["--depth <positive-integer>", "--depth all"],
                 },
                 Step {
                     phase: "edit",
                     command: None,
                     action: "Edit only the intended files.",
+                    directions: vec![],
+                    contract: None,
                     widen_with: vec![],
                 },
                 Step {
                     phase: "check",
                     command: Some("drft check --format json"),
                     action: "Read every finding. Warnings may exit successfully; do not ignore them or suppress a rule.",
+                    directions: vec![],
+                    contract: Some("drft guide check"),
                     widen_with: vec![],
                 },
                 Step {
                     phase: "review",
                     command: Some("drft impact - --direction both --format json"),
-                    action: "Pass every changed path on stdin; any impact cannot seed is skipped with a hint. Act on each listed entry's fix, which says what to check or repair for each link; links written in files no graph parses are not listed. Read every hint, and review every dependent whose current outbound promise the lock will affirm.",
+                    action: "Pass every changed path on stdin; any impact cannot seed is skipped with a hint. Choose the direction that answers your question. In the JSON result, act on each impacted entry's fix, which says what to check or repair for each link; links written in files no graph parses are not listed. Read every hint, and review every dependent whose current outbound promise the lock will affirm.",
+                    directions: Direction::value_variants()
+                        .iter()
+                        .map(|&d| direction_use(d))
+                        .collect(),
+                    contract: Some("drft guide impact"),
                     widen_with: vec![],
                 },
                 Step {
                     phase: "record",
                     command: Some("drft lock <reviewed-path>... --format json"),
                     action: "Record every reviewed path, including unchanged dependents whose outbound promises were reviewed; the scope is not merely edited files.",
+                    directions: vec![],
+                    contract: Some("drft guide lock"),
                     widen_with: vec![],
                 },
             ],
@@ -574,15 +702,19 @@ fn document_from(mut root: Command, examples: &[&'static str]) -> Result<Guide> 
     })
 }
 
-/// Render all contract properties as labeled nested records. Scalar values retain
-/// JSON quoting so null, strings, and empty collections remain distinguishable.
-pub fn render_text(guide: &Guide) -> Result<String> {
+/// Render all properties of a guide document as labeled nested records under
+/// `title`. Scalar values retain JSON quoting so null, strings, and empty
+/// collections remain distinguishable.
+pub fn render_text(title: &str, document: &impl Serialize) -> Result<String> {
     fn render(value: &Value, indent: usize, output: &mut String) -> Result<()> {
         match value {
             Value::Object(fields) if !fields.is_empty() => {
                 // Lead with identity and workflow, keeping syntax beside each
                 // command. Unlisted fields still render, so additions cannot vanish.
                 const FIRST: &[&str] = &[
+                    "schema_version",
+                    "drft_version",
+                    "schema_policy",
                     "name",
                     "role",
                     "capability",
@@ -593,14 +725,12 @@ pub fn render_text(guide: &Guide) -> Result<String> {
                     "steps",
                     "summary",
                     "usage",
-                    "schema_version",
-                    "drft_version",
-                    "schema_policy",
                     "workflow",
                     "exit_codes",
                     "output",
                     "global_controls",
                     "commands",
+                    "contracts",
                 ];
                 let ordered = FIRST
                     .iter()
@@ -648,8 +778,8 @@ pub fn render_text(guide: &Guide) -> Result<String> {
         }
         Ok(())
     }
-    let mut text = "drft operational guide\n".to_owned();
-    render(&serde_json::to_value(guide)?, 0, &mut text)?;
+    let mut text = format!("{title}\n");
+    render(&serde_json::to_value(document)?, 0, &mut text)?;
     Ok(text)
 }
 
@@ -693,6 +823,19 @@ mod tests {
             document_from(Cli::command().subcommand(Command::new("future")), EXAMPLES).is_err()
         );
         assert!(document_from(Cli::command(), &["drft guide --unknown"]).is_err());
+        // A command the guide operand accepts but clap no longer shows.
+        let without_graph: Vec<_> = EXAMPLES
+            .iter()
+            .copied()
+            .filter(|e| !e.starts_with("drft graph"))
+            .collect();
+        assert!(
+            document_from(
+                Cli::command().mut_subcommand("graph", |c| c.hide(true)),
+                &without_graph
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -776,7 +919,7 @@ mod tests {
                 vec!["all", "namespaces", "fields", "max_bytes"],
             ),
             ("check", vec![], vec![]),
-            ("guide", vec![], vec![]),
+            ("guide", vec!["command"], vec![]),
         ] {
             let syntax = &command(&guide, name)["syntax"];
             assert_eq!(names(&syntax["arguments"]), args, "{name} arguments");
@@ -883,7 +1026,7 @@ mod tests {
 
     // Deliberately independent of render_text: parse indentation, record labels,
     // array indices, and scalar JSON tokens back into the semantic document.
-    fn normalize_text(text: &str) -> Value {
+    fn normalize_text(text: &str, title: &str) -> Value {
         fn block(lines: &[&str], cursor: &mut usize, depth: usize) -> Value {
             let array = lines[*cursor].trim_start().starts_with('[');
             let mut object = serde_json::Map::new();
@@ -916,24 +1059,67 @@ mod tests {
             }
         }
         let lines = text.lines().collect::<Vec<_>>();
-        assert_eq!(lines[0], "drft operational guide");
+        assert_eq!(lines[0], title);
         block(&lines, &mut 1, 0)
     }
 
     #[test]
-    fn text_and_json_normalize_to_every_contract_property() {
+    fn each_command_contract_carries_the_same_properties_in_text_and_json() {
         let guide = document().unwrap();
-        let json = serde_json::to_value(&guide).unwrap();
-        let text = render_text(&guide).unwrap();
-        assert!(text.find("workflow:").unwrap() < text.find("commands:").unwrap());
-        assert_eq!(normalize_text(&text), json);
-        // The normalization assertion catches omitted properties, not just a
-        // snapshot changing in lockstep with a renderer.
-        let missing = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("schema_policy:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_ne!(normalize_text(&missing), json);
+        let full = serde_json::to_value(&guide).unwrap();
+        for &scope in GuideCommand::value_variants() {
+            let name = command_name(scope);
+            let contract = guide.command(scope).unwrap();
+            let json = serde_json::to_value(&contract).unwrap();
+            assert_eq!(&json["command"], command(&full, &name));
+            assert_eq!(json["schema_version"], full["schema_version"]);
+            let title = format!("drft operational guide: {name}");
+            let text = render_text(&title, &contract).unwrap();
+            assert!(text.lines().nth(1).unwrap().starts_with("schema_version:"));
+            assert_eq!(normalize_text(&text, &title), json);
+            // The normalization assertion catches omitted properties, not just a
+            // snapshot changing in lockstep with a renderer.
+            let missing = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("schema_policy:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_ne!(normalize_text(&missing, &title), json);
+        }
+    }
+
+    #[test]
+    fn overview_keeps_the_workflow_and_points_at_every_command_contract() {
+        let guide = document().unwrap();
+        let full = serde_json::to_value(&guide).unwrap();
+        let title = "drft operational guide";
+        let text = render_text(title, &guide.overview()).unwrap();
+        let overview = normalize_text(&text, title);
+        assert_eq!(overview, serde_json::to_value(guide.overview()).unwrap());
+        assert_eq!(overview["workflow"], full["workflow"]);
+        assert_eq!(overview["exit_codes"], full["exit_codes"]);
+        let listed: Vec<_> = overview["commands"].as_array().unwrap().iter().collect();
+        assert_eq!(listed.len(), full["commands"].as_array().unwrap().len());
+        for entry in listed {
+            let name = entry["name"].as_str().unwrap();
+            assert_eq!(entry["summary"], command(&full, name)["syntax"]["summary"]);
+            let pointer = entry["contract"].as_str().unwrap();
+            let parsed = Cli::try_parse_from(pointer.split_whitespace()).unwrap();
+            assert!(
+                matches!(parsed.command, Commands::Guide { command: Some(c) } if command_name(c) == name)
+            );
+        }
+        for step in full["workflow"]["steps"].as_array().unwrap() {
+            assert_eq!(step["contract"].is_null(), step["command"].is_null());
+            if let Some(pointer) = step["contract"].as_str() {
+                let parsed = Cli::try_parse_from(pointer.split_whitespace()).unwrap();
+                let Commands::Guide { command: Some(c) } = parsed.command else {
+                    panic!("{pointer} names no contract");
+                };
+                // A step's pointer names the command the step runs.
+                let runs = step["command"].as_str().unwrap();
+                assert!(runs.starts_with(&format!("drft {} ", command_name(c))));
+            }
+        }
     }
 }

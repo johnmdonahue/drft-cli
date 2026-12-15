@@ -83,6 +83,38 @@ fn guide_is_discoverable_and_has_no_graph_controls() {
 }
 
 #[test]
+fn guide_prints_the_workflow_overview_or_one_commands_contract() {
+    let full = guide();
+    let impact = full["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "impact")
+        .unwrap();
+    let scoped = drft_bin()
+        .args(["guide", "impact", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(scoped.status.success());
+    let scoped: Value = serde_json::from_slice(&scoped.stdout).unwrap();
+    assert_eq!(&scoped["command"], impact);
+    assert_eq!(scoped["schema_version"], full["schema_version"]);
+    assert!(scoped.get("workflow").is_none());
+
+    let text = drft_bin().args(["guide", "impact"]).output().unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.starts_with("drft operational guide: impact\n"));
+    assert!(text.contains("  name: \"impact\"\n"));
+    assert!(!text.contains("  name: \"lock\"\n"));
+
+    let overview = drft_bin().arg("guide").output().unwrap();
+    let overview = String::from_utf8(overview.stdout).unwrap();
+    assert!(overview.starts_with("drft operational guide\n"));
+    assert!(overview.contains("contract: \"drft guide impact\""));
+    assert!(!overview.contains("boundary:"));
+}
+
+#[test]
 fn guide_result_fields_match_the_actual_serializers() {
     let document = guide();
     let dir = TempDir::new().unwrap();
