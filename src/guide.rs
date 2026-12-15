@@ -196,7 +196,7 @@ fn direction_use(direction: Direction) -> DirectionUse {
             Direction::Outbound => {
                 "Files a changed file links; your edit must still agree with each."
             }
-            Direction::Both => "Both lists, for the full review before a lock.",
+            Direction::Both => "Files on either side of a changed file, in one result.",
         },
     }
 }
@@ -371,7 +371,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
                 fields: vec![],
             });
             record.boundary = vec![
-                "Without a command, text prints the workflow, exit codes, and one line per command, and JSON prints the complete contract, including global controls and output channels.",
+                "Without a command, text prints the workflow, exit codes, and each command's name, summary, and contract command, and JSON prints the complete contract, including global controls and output channels.",
                 "With a command, text and JSON print that command's contract and nothing else.",
                 "Requires no repository or config.",
                 "Does not walk the repository, load .drft/config.toml or a named configuration, read .drft/lock.toml, or build the graph.",
@@ -1110,6 +1110,7 @@ mod tests {
             );
         }
         for step in full["workflow"]["steps"].as_array().unwrap() {
+            assert_eq!(step["contract"].is_null(), step["command"].is_null());
             if let Some(pointer) = step["contract"].as_str() {
                 let parsed = Cli::try_parse_from(pointer.split_whitespace()).unwrap();
                 let Commands::Guide { command: Some(c) } = parsed.command else {
