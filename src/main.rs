@@ -228,6 +228,9 @@ fn refuse_over_budget(
     invocation.observe_budget_refusal(bytes, max);
     let message = match hint_bytes()? {
         0 => format!("rendered output is {bytes} bytes, exceeding --max-bytes {max}; {controls}"),
+        hints if bytes - hints <= max => format!(
+            "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; without the hints it would fit, so resolve what raised them, or {controls}"
+        ),
         hints => format!(
             "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; {controls}, or resolve what raised the hints"
         ),

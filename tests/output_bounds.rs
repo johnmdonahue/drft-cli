@@ -140,9 +140,26 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
         stated >= added && stated < json_hinted.stdout.len(),
         "{stated} hint bytes stated, the extra hint alone adds {added}: {error}"
     );
+    // Without its hints the result fits this budget, so the advice leads with
+    // resolving them, ahead of the command's own narrowing advice.
+    assert!(
+        error.contains("without the hints it would fit, so resolve what raised them, or narrow it"),
+        "{error}"
+    );
+    // At exactly the size of the result with no hints, it would still fit; one
+    // byte under, it no longer fits either way.
+    let bare = json_hinted.stdout.len() - stated;
+    let exact = run("json", hinted, Some(bare));
+    let error = parse(&exact.stderr)["error"].as_str().unwrap().to_string();
+    assert!(error.contains("without the hints it would fit"), "{error}");
+    let tighter = run("json", hinted, Some(bare - 1));
+    let error = parse(&tighter.stderr)["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(
         error.ends_with("or resolve what raised the hints"),
-        "{error}"
+        "a result that does not fit without its hints still gets the narrowing advice: {error}"
     );
 
     let text_plain = run("text", plain, None);
