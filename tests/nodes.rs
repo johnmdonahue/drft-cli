@@ -338,6 +338,12 @@ fn a_miss_says_whether_its_path_exists() {
         // (keyed `a/b.md` by that normalization) does not answer the read.
         fs::write(root.join("a\\b.md"), "# x\n").unwrap();
     }
+    // A symlink in the root pointing outside it: spelled so `graph_key` rejects
+    // it, it is still where it is spelled, so "outside" would be false.
+    let elsewhere = TempDir::new().unwrap();
+    fs::write(elsewhere.path().join("far.md"), "# far\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(elsewhere.path().join("far.md"), root.join("linkout.md")).unwrap();
     // On a filesystem that ignores case, `DOCS` finds `docs`, so the spelling is
     // not settled; elsewhere it is plainly missing.
     let folds_case = root.join("DOCS").exists();
@@ -507,6 +513,8 @@ fn a_miss_says_whether_its_path_exists() {
         format!("../{name}/docs/a.md"),
         "docs/../notes/x.md".to_string(),
         "docs/a.md/x".to_string(),
+        // A trailing slash on a file names no directory.
+        "ignored/b.md/".to_string(),
     ];
     if folds_case {
         unsettled.push("DOCS/a.md".to_string());
@@ -515,6 +523,8 @@ fn a_miss_says_whether_its_path_exists() {
         unsettled.push("dangling.md/x".to_string());
         unsettled.push("linkdir/../docs/ghost.md".to_string());
         unsettled.push("a\\b.md".to_string());
+        unsettled.push(format!("../{name}/linkout.md"));
+        unsettled.push("pipe/".to_string());
     }
     for path in unsettled {
         let message = error(&["nodes", &path]);

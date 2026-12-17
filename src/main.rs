@@ -1227,12 +1227,18 @@ impl Absence {
         let Some(key) = key else {
             // `graph_key` gives up lexically on the root itself, on a `..` that
             // climbs out and back in, and on an absolute path spelled off the
-            // root. Only where the path really is decides "outside".
+            // root. Only where the path really is decides "outside", and a symlink
+            // as the nearest existing ancestor sits where it is spelled, whatever
+            // it points at, so it settles nothing.
             let root = std::fs::canonicalize(graph_root).ok()?;
             let path = graph_root.join(arg);
-            let real = path
+            let nearest = path
                 .ancestors()
-                .find_map(|p| std::fs::canonicalize(p).ok())?;
+                .find(|p| std::fs::symlink_metadata(p).is_ok())?;
+            if std::fs::symlink_metadata(nearest).ok()?.is_symlink() {
+                return None;
+            }
+            let real = std::fs::canonicalize(nearest).ok()?;
             return (!real.starts_with(&root)).then_some(Self::Outside);
         };
         // The key spells the operand only when normalization changed nothing that
@@ -1261,6 +1267,11 @@ impl Absence {
                 };
             }
             path.push(part);
+        }
+        // A trailing slash claims a directory; on anything else the operand names
+        // nothing, and "exists" would be false.
+        if arg.ends_with('/') && !path.is_dir() {
+            return None;
         }
         Some(Self::NotInGraph)
     }
@@ -1297,7 +1308,7 @@ fn zero_match_hint(composed: &drft::model::Graph, graph_root: &Path, selector: &
                  separator, `**` crosses it",
             )
     };
-    let Some(dir) = literal_dir(selector).filter(|dir| !dir.is_empty()) else {
+    let Some(dir) = literal_dir(selector) else {
         return pattern_advice();
     };
     let key = graph_key(graph_root, dir);

@@ -63,13 +63,13 @@ Selector expansion is a reader affordance only. Writers like `drft lock` stay ex
 
 An exact path that matches nothing is a likely typo: the command errors (exit 2). So does a bare directory that is not a node. The error suggests a close node when one exists. Otherwise, where the filesystem settles it, the error adds one of three facts:
 
-- the path does not exist;
+- no such path under the graph root;
 - it resolves outside the graph root;
-- it exists, but it is not in the graph.
+- the path exists, but it is not in the graph.
 
 Where the filesystem does not settle it, the error adds nothing. Examples are a path that stays in the root but is spelled with `..`, a path in a different letter case on a filesystem that ignores case, and a directory drft cannot list. drft does not say why a present path is left out of the graph: an ignore source, the config's `ignore`, a pruned directory such as `.git`, a symlinked directory, or a special file.
 
-A glob that matches nothing is a legitimate empty result (exit 0). It answers which files match, and none do, with a `zero-match-selector` hint. When nothing in the graph sits under the glob's leading directory, the hint says whether that directory does not exist, is outside the graph root, or exists with nothing under it in the graph. Otherwise it advises checking the pattern.
+A glob that matches nothing is a legitimate empty result (exit 0). It answers which files match, and none do, with a `zero-match-selector` hint. When nothing in the graph sits under the glob's leading directory, and the filesystem settles why, the hint says that directory does not exist, is outside the graph root, or exists with nothing under it in the graph. Otherwise it advises checking the pattern.
 
 ## Narrowing with `--namespace` and `--field`
 
