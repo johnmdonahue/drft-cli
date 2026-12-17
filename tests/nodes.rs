@@ -354,8 +354,24 @@ fn a_miss_says_whether_its_path_exists() {
     };
     let mut globs = vec![
         (
+            "notes/*.md",
+            "matched no nodes; `notes/` does not exist under the graph root",
+        ),
+        (
+            "notes/{a,b}.md",
+            "matched no nodes; `notes/` does not exist under the graph root",
+        ),
+        (
+            "../elsewhere/*.md",
+            "matched no nodes; `../elsewhere/` is outside the graph root",
+        ),
+        (
             "ignored/*.md",
             "matched no nodes; `ignored/` exists, but nothing under it is in the graph",
+        ),
+        (
+            "empty/*.md",
+            "matched no nodes; `empty/` is an empty directory",
         ),
         (
             "sub/.git/*.md",
@@ -401,6 +417,22 @@ fn a_miss_says_whether_its_path_exists() {
     // ancestor (macOS's /var) is not lexically under the root, and gets no claim.
     let absolute = fs::canonicalize(root).unwrap().join("docs/ghost.md");
     let mut paths = vec![
+        (
+            vec!["nodes", "notes/"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", "docs/ghost.md"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", absolute.to_str().unwrap()],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", "../elsewhere.md"],
+            "— it resolves outside the graph root",
+        ),
         (
             vec!["nodes", "ignored/b.md"],
             "— the path exists, but it is not in the graph; check the config's `ignore` and `drft config --show-ignores`",
