@@ -28,7 +28,6 @@ Rust, 2024 edition. The dependencies that shape the design:
 - `blake3` for content hashing, written with a `b3:` prefix
 - `pulldown-cmark` for markdown, `saphyr` for YAML frontmatter — the marked AST is what gives links their line numbers
 - `ignore` for the gitignore-aware walk, `globset` for ignore and glob patterns
-- `notify` for watch mode
 
 Graph algorithms are not on that list, and deliberately — see the design principles below.
 
