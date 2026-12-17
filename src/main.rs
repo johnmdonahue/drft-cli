@@ -1140,9 +1140,8 @@ fn report_lock(
 
 /// Build a "node not found" error, suggesting a key that ends with the given path
 /// (the common "right file, wrong prefix" miss). A bare missing path also considers
-/// the same key with `.md`, and with no exact suggestion a key differing only in
-/// ASCII case is offered, but suggestions never participate in selection. With no
-/// suggestion at all, the error says what the filesystem shows about the path.
+/// the same key with `.md`, but suggestions never participate in selection. With no
+/// suggestion, the error adds what the filesystem settles about the path, if anything.
 fn not_found_error<'a>(
     keys: impl Iterator<Item = &'a String>,
     graph_root: &Path,
@@ -1162,44 +1161,24 @@ fn not_found_error<'a>(
     if Path::new(path).extension().is_none() {
         needles.push(format!("{raw}.md"));
     }
-    let keys: Vec<&String> = keys.collect();
-    let suggest = |fold: fn(&str) -> String| {
-        let needles: Vec<String> = needles.iter().map(|n| fold(n)).collect();
-        let mut matches: Vec<&String> = keys
-            .iter()
-            .copied()
-            .filter(|k| {
-                let k = fold(k);
-                needles
-                    .iter()
-                    .any(|needle| k == *needle || k.ends_with(&format!("/{needle}")))
-            })
-            .collect();
-        matches.sort();
-        matches.dedup();
-        matches
-    };
-    let mut matches = suggest(str::to_owned);
-    if matches.is_empty() {
-        matches = suggest(str::to_ascii_lowercase);
-    }
+    let mut matches: Vec<&String> = keys
+        .filter(|k| {
+            needles
+                .iter()
+                .any(|needle| k.as_str() == needle || k.ends_with(&format!("/{needle}")))
+        })
+        .collect();
+    matches.sort();
+    matches.dedup();
     match matches.as_slice() {
-        [] => {
-            let reason = if has_glob_meta(path) {
-                Some("this command takes exact paths, not globs")
-            } else {
-                Absence::of(graph_root, path, exact)
-                    .as_ref()
-                    .map(Absence::describe)
-            };
-            match reason {
-                Some(reason) => anyhow::anyhow!(
-                    "node not found: \"{}\" — {reason}",
-                    drft::util::one_line(path)
-                ),
-                None => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
-            }
-        }
+        [] => match Absence::of(graph_root, path, exact) {
+            Some(absence) => anyhow::anyhow!(
+                "node not found: \"{}\" — {}",
+                drft::util::one_line(path),
+                absence.describe()
+            ),
+            None => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
+        },
         [hit] => anyhow::anyhow!(
             "node not found: \"{}\" — did you mean \"{}\"?",
             drft::util::one_line(path),
@@ -1225,24 +1204,21 @@ fn not_found_error<'a>(
     }
 }
 
-/// What a miss can truthfully say about its path, read from the filesystem only
-/// after the miss. Without it, a missing path, one drft leaves out, and a
+/// What a miss can say for certain about its path, read from the filesystem
+/// only after the miss. Without it, a missing path, one drft leaves out, and a
 /// mistyped pattern read alike, and a caller lists the directory to tell them
-/// apart. Each claim is checked; where the filesystem cannot settle one, `of`
-/// returns `None` and the miss says only what it said before.
+/// apart. Where the filesystem does not settle a claim, `of` returns `None` and
+/// the miss says what it always said. Why a present path is left out (an ignore,
+/// a pruned directory, a symlink, a special file) is not among the claims.
 enum Absence {
-    /// The path, resolved through any symlinks, lies outside the graph root.
+    /// The operand, rejected by `graph_key`, resolves through any symlinks to a
+    /// place outside the graph root.
     Outside,
-    /// Nothing exists at the path, under any spelling.
+    /// No entry has this name in a readable listing, and the filesystem finds
+    /// nothing at this spelling either.
     Missing,
-    /// An earlier component of the path is a symlink, which the walk does not
-    /// follow.
-    UnderSymlink,
-    /// The path is in a `.drft` or `.git` directory, which drft never reads.
-    Structural,
-    /// The path is not a regular file, directory, or symlink, such as a pipe.
-    Special,
-    /// The path exists with exactly this spelling, but no node is there.
+    /// An entry with exactly this spelling exists on the path the walk reads, and
+    /// no node is there.
     NotInGraph,
 }
 
@@ -1259,50 +1235,41 @@ impl Absence {
                 .find_map(|p| std::fs::canonicalize(p).ok())?;
             return (!real.starts_with(&root)).then_some(Self::Outside);
         };
+        // The key spells the operand only when normalization changed nothing that
+        // matters: `..` is collapsed lexically though a symlink may redirect it,
+        // and a backslash becomes a separator off Windows.
+        let lexical = Path::new(arg)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            || (cfg!(not(windows)) && arg.contains('\\'));
+        if lexical {
+            return None;
+        }
         // Walk the key one component at a time, comparing exact names: a
         // case-insensitive or normalizing filesystem would otherwise report a
-        // differently spelled path as present.
-        let parts: Vec<&str> = key.split('/').collect();
-        if parts.iter().any(|part| matches!(*part, ".drft" | ".git")) {
-            return Some(Self::Structural);
-        }
+        // differently spelled path as present, or as absent.
         let mut path = graph_root.to_path_buf();
-        for (i, part) in parts.iter().enumerate() {
+        for part in key.split('/') {
             let spelled = std::fs::read_dir(&path)
                 .ok()?
                 .filter_map(|entry| entry.ok())
                 .any(|entry| entry.file_name() == std::ffi::OsStr::new(part));
-            // Absent from a readable listing: missing, unless the filesystem
-            // still finds it under another spelling, such as other letter case.
             if !spelled {
-                return std::fs::symlink_metadata(path.join(part))
-                    .is_err()
-                    .then_some(Self::Missing);
+                return match std::fs::symlink_metadata(path.join(part)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Missing),
+                    _ => None,
+                };
             }
             path.push(part);
-            if i + 1 < parts.len() && std::fs::symlink_metadata(&path).ok()?.is_symlink() {
-                return Some(Self::UnderSymlink);
-            }
         }
-        let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
-        if kind.is_file() || kind.is_dir() || kind.is_symlink() {
-            Some(Self::NotInGraph)
-        } else {
-            Some(Self::Special)
-        }
+        Some(Self::NotInGraph)
     }
 
     fn describe(&self) -> &'static str {
         match self {
             Self::Outside => "it resolves outside the graph root",
             Self::Missing => "no such path under the graph root",
-            Self::UnderSymlink => "part of its path is a symlink, which drft does not follow",
-            Self::Structural => "drft never reads `.drft` or `.git` directories",
-            Self::Special => "it is not a regular file, directory, or symlink, so drft skips it",
-            Self::NotInGraph => {
-                "the path exists, but it is not in the graph; check the config's \
-                 `ignore` and `drft config --show-ignores`"
-            }
+            Self::NotInGraph => "the path exists, but it is not in the graph",
         }
     }
 }
@@ -1352,34 +1319,16 @@ fn zero_match_hint(composed: &drft::model::Graph, graph_root: &Path, selector: &
         Some(Absence::Missing) => said(format!(
             "matched no nodes; `{shown}/` does not exist under the graph root"
         )),
-        Some(Absence::UnderSymlink) => said(format!(
-            "matched no nodes; part of the path to `{shown}/` is a symlink, which drft does not follow"
-        )),
-        Some(Absence::Structural) => said(format!(
-            "matched no nodes; drft never reads `.drft` or `.git` directories, so nothing under `{shown}/` is in the graph"
-        )),
-        Some(Absence::Special) => pattern_advice(),
-        Some(Absence::NotInGraph) => {
-            let path = graph_root.join(key.as_deref().unwrap_or_default());
-            let is_link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink());
-            if is_link {
-                said(format!(
-                    "matched no nodes; `{shown}` is a symlink, which drft does not follow"
-                ))
-            } else if !path.is_dir() {
-                pattern_advice()
-            } else if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()) {
-                said(format!(
-                    "matched no nodes; `{shown}/` is an empty directory"
-                ))
-            } else {
-                said(format!(
-                    "matched no nodes; `{shown}/` exists, but nothing under it is in the graph"
-                ))
-                .with_next("check the config's `ignore` and `drft config --show-ignores`")
-            }
+        Some(Absence::NotInGraph)
+            if graph_root.join(key.as_deref().unwrap_or_default()).is_dir() =>
+        {
+            said(format!(
+                "matched no nodes; `{shown}/` exists, but nothing under it is in the graph"
+            ))
         }
-        None => pattern_advice(),
+        // A leading component that is not a directory, or a path the filesystem
+        // does not settle: the pattern is still the thing to check.
+        Some(Absence::NotInGraph) | None => pattern_advice(),
     }
 }
 
