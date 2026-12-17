@@ -135,11 +135,11 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
         .and_then(|head| head.rsplit(' ').next())
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("no hint byte count in {error:?}"));
-    let added = json_hinted.stdout.len() - json_plain.stdout.len();
-    assert!(
-        stated >= added && stated < json_hinted.stdout.len(),
-        "{stated} hint bytes stated, the extra hint alone adds {added}: {error}"
-    );
+    // Measured independently: the same document with its hints emptied.
+    let mut bare_document = parse(&json_hinted.stdout);
+    bare_document["hints"] = serde_json::json!([]);
+    let bare = serde_json::to_string_pretty(&bare_document).unwrap().len() + 1;
+    assert_eq!(stated, json_hinted.stdout.len() - bare, "{error}");
     // Without its hints the result fits this budget, so the advice leads with
     // resolving them, ahead of the command's own narrowing advice.
     assert!(
@@ -148,7 +148,6 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
     );
     // At exactly the size of the result with no hints, it would still fit; one
     // byte under, it no longer fits either way.
-    let bare = json_hinted.stdout.len() - stated;
     let exact = run("json", hinted, Some(bare));
     let error = parse(&exact.stderr)["error"].as_str().unwrap().to_string();
     assert!(error.contains("without the hints it would fit"), "{error}");
@@ -158,8 +157,8 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
         .unwrap()
         .to_string();
     assert!(
-        error.ends_with("or resolve what raised the hints"),
-        "a result that does not fit without its hints still gets the narrowing advice: {error}"
+        error.contains("even without the hints it would not fit, so narrow it"),
+        "a result that does not fit without its hints gets only the narrowing advice: {error}"
     );
 
     let text_plain = run("text", plain, None);
@@ -173,6 +172,48 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
         run("text", hinted, budget).status.success(),
         "a text hint costs no stdout bytes"
     );
+}
+
+#[test]
+fn a_large_json_result_counts_its_hints_on_refusal_too() {
+    // Large enough to raise large-projection, which re-renders the document
+    // before the budget check.
+    let dir = fixture();
+    for i in 0..600 {
+        fs::write(
+            dir.path().join(format!("note-{i:04}.md")),
+            "# A note long enough to pad its node\n",
+        )
+        .unwrap();
+    }
+    let args = |budget: Option<usize>| {
+        let mut command = drft_bin();
+        command.arg("-C").arg(dir.path()).args([
+            "--format",
+            "json",
+            "nodes",
+            "*.md",
+            "nothing/*.md",
+        ]);
+        if let Some(bytes) = budget {
+            command.args(["--max-bytes", &bytes.to_string()]);
+        }
+        command.output().unwrap()
+    };
+    let full = args(None);
+    let document: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    let names: Vec<&str> = document["hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hint| hint["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"large-projection"), "{names:?}");
+    let refused = args(Some(full.stdout.len() - 1));
+    assert_eq!(refused.status.code(), Some(2));
+    let envelope: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+    let error = envelope["error"].as_str().unwrap();
+    assert!(error.contains(" of them in hints"), "{error}");
 }
 
 #[test]

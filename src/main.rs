@@ -181,9 +181,9 @@ fn enforce_output_budget(
 /// The budget check for a JSON result document carrying the run's hints.
 ///
 /// Hints are part of the document, so they count toward the budget. A refusal
-/// says how many bytes they added: without that, a hint's bytes read as the
-/// result's own, and a caller narrows the result when what pushed it over was
-/// the selector or seed that raised the hint.
+/// says how many bytes they added and whether the result fits without them:
+/// otherwise a hint's bytes read as the result's own, and a caller narrows the
+/// result when what pushed it over was whatever raised the hint.
 fn enforce_document_budget(
     rendered: &str,
     document: &serde_json::Value,
@@ -211,8 +211,8 @@ fn enforce_document_budget(
     )
 }
 
-/// Refuse output over `--max-bytes`. `hint_bytes` runs only on a refusal, so a
-/// run within budget never renders the document a second time.
+/// Refuse output over `--max-bytes`. `hint_bytes` runs only on a refusal, so
+/// output within budget pays nothing to count them.
 fn refuse_over_budget(
     bytes: usize,
     max_bytes: Option<usize>,
@@ -232,7 +232,7 @@ fn refuse_over_budget(
             "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; without the hints it would fit, so resolve what raised them, or {controls}"
         ),
         hints => format!(
-            "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; {controls}, or resolve what raised the hints"
+            "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; even without the hints it would not fit, so {controls}"
         ),
     };
     Err(OutputBudgetExceeded { message, json }.into())
