@@ -1143,6 +1143,7 @@ fn report_lock(
 /// the same key with `.md`, but suggestions never participate in selection.
 fn not_found_error<'a>(
     keys: impl Iterator<Item = &'a String>,
+    graph_root: &Path,
     path: &str,
     exact: Option<&str>,
 ) -> anyhow::Error {
@@ -1169,7 +1170,11 @@ fn not_found_error<'a>(
     matches.sort();
     matches.dedup();
     match matches.as_slice() {
-        [] => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
+        [] => anyhow::anyhow!(
+            "node not found: \"{}\" — {}",
+            drft::util::one_line(path),
+            Absence::of(graph_root, exact).describe()
+        ),
         [hit] => anyhow::anyhow!(
             "node not found: \"{}\" — did you mean \"{}\"?",
             drft::util::one_line(path),
@@ -1193,6 +1198,95 @@ fn not_found_error<'a>(
             )
         }
     }
+}
+
+/// Why a path no node matched is absent, read from the filesystem only after a
+/// miss. Without it, a missing path, an ignored one, and a mistyped pattern read
+/// alike, and a caller lists the directory to tell them apart.
+enum Absence {
+    /// The path resolves outside the graph root.
+    Outside,
+    /// Nothing exists at the path.
+    Missing,
+    /// The path exists, but no node is there: ignored or excluded.
+    NotInGraph,
+}
+
+impl Absence {
+    fn of(graph_root: &Path, key: Option<&str>) -> Self {
+        match key {
+            None => Self::Outside,
+            Some(key) if std::fs::symlink_metadata(graph_root.join(key)).is_err() => Self::Missing,
+            Some(_) => Self::NotInGraph,
+        }
+    }
+
+    fn describe(&self) -> &'static str {
+        match self {
+            Self::Outside => "it resolves outside the graph root",
+            Self::Missing => "no such path under the graph root",
+            Self::NotInGraph => {
+                "the path exists, but nothing there is in the graph; \
+                 `drft config --show-ignores` lists the ignore sources"
+            }
+        }
+    }
+}
+
+/// The leading directory of a glob, before its first component carrying a glob
+/// metacharacter: `notes` for `notes/*.md`, none for `*.md`.
+fn literal_dir(pattern: &str) -> Option<&str> {
+    let len: usize = pattern
+        .split('/')
+        .take_while(|component| !has_glob_meta(component))
+        .map(|component| component.len() + 1)
+        .sum();
+    (len > 0).then(|| &pattern[..len - 1])
+}
+
+/// The zero-match hint for a glob. When the glob's literal directory holds no
+/// node, the miss is about the path, not the pattern, and the hint says which.
+fn zero_match_hint(composed: &drft::model::Graph, graph_root: &Path, selector: &str) -> Hint {
+    let pattern_advice = || {
+        Hint::new("zero-match-selector", "matched no nodes")
+            .at(selector)
+            .with_next(
+                "check the pattern against node keys — `*` stops at a path \
+                 separator, `**` crosses it",
+            )
+    };
+    let Some(dir) = literal_dir(selector) else {
+        return pattern_advice();
+    };
+    let key = graph_key(graph_root, dir);
+    // Nodes below the literal directory, or a pattern rooted at the graph root:
+    // the path is fine, so the pattern is what missed. The directory's own node
+    // does not count; it stays in the graph when an ignore removes its files.
+    if let Some(key) = key.as_deref() {
+        let below = format!("{key}/");
+        if key.is_empty() || composed.nodes.keys().any(|k| k.starts_with(&below)) {
+            return pattern_advice();
+        }
+    }
+    let shown = drft::util::one_line(dir);
+    let hint = match Absence::of(graph_root, key.as_deref()) {
+        Absence::Outside => Hint::new(
+            "zero-match-selector",
+            format!("matched no nodes; `{shown}/` is outside the graph root"),
+        ),
+        Absence::Missing => Hint::new(
+            "zero-match-selector",
+            format!("matched no nodes; `{shown}/` does not exist under the graph root"),
+        ),
+        Absence::NotInGraph => Hint::new(
+            "zero-match-selector",
+            format!("matched no nodes; `{shown}/` exists, but nothing under it is in the graph"),
+        )
+        .with_next(
+            "it may be ignored or excluded — `drft config --show-ignores` lists the ignore sources",
+        ),
+    };
+    hint.at(selector)
 }
 
 /// Resolve `impact`'s seeds. A seed is a node, or a path that current edges still
@@ -1223,6 +1317,7 @@ fn impact_seeds(
             let key = seed_key(path).ok_or_else(|| {
                 not_found_error(
                     composed.nodes.keys(),
+                    graph_root,
                     path,
                     graph_key(graph_root, path).as_deref(),
                 )
@@ -1404,6 +1499,7 @@ fn resolve_lock_node(
     }
     Err(not_found_error(
         composed.nodes.keys().chain(existing.nodes.keys()),
+        graph_root,
         path,
         exact.as_deref(),
     ))
@@ -1889,14 +1985,7 @@ fn resolve_selector(
         // an empty answer rather than an error — but an empty answer reads exactly
         // like a clean one, which is what the hint is for.
         if matched.is_empty() {
-            hints.push(
-                Hint::new("zero-match-selector", "matched no nodes")
-                    .at(selector)
-                    .with_next(
-                        "check the pattern against node keys — `*` stops at a path \
-                         separator, `**` crosses it",
-                    ),
-            );
+            hints.push(zero_match_hint(composed, graph_root, selector));
         }
         return Ok(matched);
     }
@@ -1938,6 +2027,7 @@ fn resolve_selector(
     if matched.is_empty() && !names_dir {
         return Err(not_found_error(
             composed.nodes.keys(),
+            graph_root,
             selector,
             prefix.as_deref(),
         ));

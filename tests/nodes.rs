@@ -302,6 +302,80 @@ fn missing_exact_path_errors() {
     assert!(stderr.contains("node not found"), "got: {stderr}");
 }
 
+/// A miss says whether its path is missing, outside the graph root, or present
+/// but not in the graph, so a caller need not list the directory to tell. A glob
+/// whose directory holds nodes keeps the pattern advice.
+#[test]
+fn a_miss_says_whether_its_path_exists() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        common::config_path(dir.path()),
+        format!("ignore = [\"ignored/**\"]\n{}", common::DEFAULT_CONFIG),
+    )
+    .unwrap();
+    for (path, body) in [("docs/a.md", "# a\n"), ("ignored/b.md", "# b\n")] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap();
+    }
+    // A directory node with nothing below it: the path is present, the pattern is
+    // not what missed.
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    let hint = |glob: &str| {
+        let v = nodes_json(dir.path(), &[glob]);
+        v["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "zero-match-selector")
+            .cloned()
+            .unwrap_or_else(|| panic!("no zero-match-selector for {glob}: {v}"))
+    };
+    let missing = hint("notes/*.md");
+    assert_eq!(
+        missing["message"],
+        "matched no nodes; `notes/` does not exist under the graph root"
+    );
+    let ignored = hint("ignored/*.md");
+    assert_eq!(
+        ignored["message"],
+        "matched no nodes; `ignored/` exists, but nothing under it is in the graph"
+    );
+    assert!(
+        ignored["next"].as_str().unwrap().contains("--show-ignores"),
+        "{ignored}"
+    );
+    let empty = hint("empty/*.md");
+    assert_eq!(
+        empty["message"],
+        "matched no nodes; `empty/` exists, but nothing under it is in the graph"
+    );
+    let pattern = hint("docs/*.rs");
+    assert_eq!(pattern["message"], "matched no nodes");
+    assert!(
+        pattern["next"].as_str().unwrap().contains("path separator"),
+        "{pattern}"
+    );
+
+    for (path, says) in [
+        ("notes/", "no such path under the graph root"),
+        ("docs/ghost.md", "no such path under the graph root"),
+        (
+            "ignored/b.md",
+            "the path exists, but nothing there is in the graph",
+        ),
+        ("../elsewhere.md", "it resolves outside the graph root"),
+    ] {
+        let output = drft_bin()
+            .args(["-C", dir.path().to_str().unwrap(), "nodes", path])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{path}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{path}: {stderr}");
+    }
+}
+
 /// Text output is a node id followed by its indented namespace/field metadata,
 /// one node per block — legible without parsing JSON.
 #[test]
