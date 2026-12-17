@@ -302,27 +302,48 @@ fn missing_exact_path_errors() {
     assert!(stderr.contains("node not found"), "got: {stderr}");
 }
 
-/// A miss says whether its path is missing, outside the graph root, or present
-/// but not in the graph, so a caller need not list the directory to tell. A glob
-/// whose directory holds nodes keeps the pattern advice.
+/// A miss says what the filesystem shows about its path where that is certain,
+/// so a caller need not list the directory to tell a missing path from one drft
+/// leaves out. Where it is not certain, the miss says what it always said.
 #[test]
 fn a_miss_says_whether_its_path_exists() {
     let dir = TempDir::new().unwrap();
+    let root = dir.path();
     fs::write(
-        common::config_path(dir.path()),
+        common::config_path(root),
         format!("ignore = [\"ignored/**\"]\n{}", common::DEFAULT_CONFIG),
     )
     .unwrap();
-    for (path, body) in [("docs/a.md", "# a\n"), ("ignored/b.md", "# b\n")] {
-        let file = dir.path().join(path);
+    for path in ["docs/a.md", "ignored/b.md", "sub/.git/g.md"] {
+        let file = root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, body).unwrap();
+        fs::write(file, "# x\n").unwrap();
     }
-    // A directory node with nothing below it: the path is present, the pattern is
-    // not what missed.
-    fs::create_dir(dir.path().join("empty")).unwrap();
-    let hint = |glob: &str| {
-        let v = nodes_json(dir.path(), &[glob]);
+    fs::create_dir(root.join("empty")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("docs", root.join("linkdir")).unwrap();
+        std::os::unix::fs::symlink("nowhere.md", root.join("dangling.md")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join("pipe"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
+    let run = |args: &[&str]| {
+        drft_bin()
+            .arg("-C")
+            .arg(root)
+            .args(["--format", "json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let hint = |command: &str, glob: &str| {
+        let output = run(&[command, glob]);
+        assert!(output.status.success(), "{command} {glob}");
+        let v: Value = serde_json::from_slice(&output.stdout).unwrap();
         v["hints"]
             .as_array()
             .unwrap()
@@ -331,48 +352,105 @@ fn a_miss_says_whether_its_path_exists() {
             .cloned()
             .unwrap_or_else(|| panic!("no zero-match-selector for {glob}: {v}"))
     };
-    let missing = hint("notes/*.md");
-    assert_eq!(
-        missing["message"],
-        "matched no nodes; `notes/` does not exist under the graph root"
-    );
-    let ignored = hint("ignored/*.md");
-    assert_eq!(
-        ignored["message"],
-        "matched no nodes; `ignored/` exists, but nothing under it is in the graph"
-    );
+    let mut globs = vec![
+        (
+            "ignored/*.md",
+            "matched no nodes; `ignored/` exists, but nothing under it is in the graph",
+        ),
+        (
+            "sub/.git/*.md",
+            "matched no nodes; drft never reads `.drft` or `.git` directories, so nothing under `sub/.git/` is in the graph",
+        ),
+        // The path is fine, so the pattern is what missed: below a directory with
+        // nodes, under a file, or with no leading directory at all.
+        ("docs/*.rs", "matched no nodes"),
+        ("docs/a.md/*", "matched no nodes"),
+        ("*.rs", "matched no nodes"),
+    ];
+    if cfg!(unix) {
+        globs.push((
+            "linkdir/*.rs",
+            "matched no nodes; `linkdir` is a symlink, which drft does not follow",
+        ));
+    }
+    for (glob, message) in globs {
+        for command in ["nodes", "edges"] {
+            let h = hint(command, glob);
+            assert_eq!(h["message"], message, "{command} {glob}");
+            if message == "matched no nodes" {
+                assert!(
+                    h["next"].as_str().unwrap().contains("path separator"),
+                    "{glob}: {h}"
+                );
+            }
+        }
+    }
+    let ignored = hint("nodes", "ignored/*.md");
     assert!(
         ignored["next"].as_str().unwrap().contains("--show-ignores"),
         "{ignored}"
     );
-    let empty = hint("empty/*.md");
-    assert_eq!(
-        empty["message"],
-        "matched no nodes; `empty/` exists, but nothing under it is in the graph"
-    );
-    let pattern = hint("docs/*.rs");
-    assert_eq!(pattern["message"], "matched no nodes");
-    assert!(
-        pattern["next"].as_str().unwrap().contains("path separator"),
-        "{pattern}"
-    );
 
-    for (path, says) in [
-        ("notes/", "no such path under the graph root"),
-        ("docs/ghost.md", "no such path under the graph root"),
+    let error = |args: &[&str]| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let v: Value = serde_json::from_slice(&output.stderr).unwrap();
+        v["error"].as_str().unwrap().to_string()
+    };
+    // Spelled from the canonical root: an absolute path through a symlinked
+    // ancestor (macOS's /var) is not lexically under the root, and gets no claim.
+    let absolute = fs::canonicalize(root).unwrap().join("docs/ghost.md");
+    let mut paths = vec![
         (
-            "ignored/b.md",
-            "the path exists, but nothing there is in the graph",
+            vec!["nodes", "ignored/b.md"],
+            "— the path exists, but it is not in the graph; check the config's `ignore` and `drft config --show-ignores`",
         ),
-        ("../elsewhere.md", "it resolves outside the graph root"),
+        (
+            vec!["nodes", "sub/.git/g.md"],
+            "— drft never reads `.drft` or `.git` directories",
+        ),
+        (vec!["nodes", "DOCS/A.MD"], "— did you mean \"docs/a.md\"?"),
+        (
+            vec!["impact", "notes/x.md"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["impact", "docs/*.md"],
+            "— this command takes exact paths, not globs",
+        ),
+        (
+            vec!["lock", "ignored/b.md"],
+            "— the path exists, but it is not in the graph",
+        ),
+        (
+            vec!["lock", "docs/*.md"],
+            "— this command takes exact paths, not globs",
+        ),
+    ];
+    if cfg!(unix) {
+        paths.push((
+            vec!["nodes", "dangling.md/x"],
+            "— part of its path is a symlink, which drft does not follow",
+        ));
+        paths.push((
+            vec!["nodes", "pipe"],
+            "— it is not a regular file, directory, or symlink, so drft skips it",
+        ));
+    }
+    for (args, says) in paths {
+        let message = error(&args);
+        assert!(message.contains(says), "{args:?}: {message}");
+    }
+    // The root itself, and a path that leaves and re-enters it, are not outside:
+    // with nothing certain to add, the miss says what it always said.
+    let name = root.file_name().unwrap().to_str().unwrap();
+    for path in [
+        ".".to_string(),
+        "docs/..".to_string(),
+        format!("../{name}/docs/a.md"),
     ] {
-        let output = drft_bin()
-            .args(["-C", dir.path().to_str().unwrap(), "nodes", path])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{path}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(says), "{path}: {stderr}");
+        let message = error(&["nodes", &path]);
+        assert_eq!(message, format!("node not found: \"{path}\""));
     }
 }
 
