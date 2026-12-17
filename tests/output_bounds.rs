@@ -78,6 +78,66 @@ fn every_read_surface_refuses_before_stdout_at_the_exact_utf8_boundary() {
 }
 
 #[test]
+fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
+    let dir = fixture();
+    let run = |format: &str, selectors: &[&str], budget: Option<usize>| {
+        let mut command = drft_bin();
+        command
+            .arg("-C")
+            .arg(dir.path())
+            .args(["--format", format, "nodes"])
+            .args(selectors);
+        if let Some(bytes) = budget {
+            command.args(["--max-bytes", &bytes.to_string()]);
+        }
+        command.output().unwrap()
+    };
+    // The second selector matches nothing, so the result is the same node set
+    // with one zero-match-selector hint added to whatever the run already raises.
+    let plain: &[&str] = &["seed.md"];
+    let hinted: &[&str] = &["seed.md", "nothing/*.md"];
+
+    let json_plain = run("json", plain, None);
+    let json_hinted = run("json", hinted, None);
+    let parse = |out: &[u8]| serde_json::from_slice::<serde_json::Value>(out).unwrap();
+    assert_eq!(
+        parse(&json_plain.stdout)["nodes"],
+        parse(&json_hinted.stdout)["nodes"]
+    );
+    let names = |out: &[u8]| -> Vec<String> {
+        parse(out)["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hint| hint["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut expected = names(&json_plain.stdout);
+    expected.push("zero-match-selector".to_string());
+    let mut actual = names(&json_hinted.stdout);
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+    let budget = Some(json_plain.stdout.len());
+    assert!(run("json", plain, budget).status.success());
+    let refused = run("json", hinted, budget);
+    assert_eq!(refused.status.code(), Some(2), "the hint's bytes count");
+    assert!(refused.stdout.is_empty());
+
+    let text_plain = run("text", plain, None);
+    assert_eq!(
+        run("text", hinted, None).stdout,
+        text_plain.stdout,
+        "text hints go to stderr"
+    );
+    let budget = Some(text_plain.stdout.len());
+    assert!(
+        run("text", hinted, budget).status.success(),
+        "a text hint costs no stdout bytes"
+    );
+}
+
+#[test]
 fn nodes_and_edges_require_an_explicit_base_set() {
     let dir = fixture();
     for command in ["nodes", "edges"] {
