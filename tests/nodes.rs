@@ -338,12 +338,19 @@ fn a_miss_says_whether_its_path_exists() {
         // (keyed `a/b.md` by that normalization) does not answer the read.
         fs::write(root.join("a\\b.md"), "# x\n").unwrap();
     }
-    // A symlink in the root pointing outside it: spelled so `graph_key` rejects
-    // it, it is still where it is spelled, so "outside" would be false.
+    // A symlink is outside only when both its entry and its target are. One in the
+    // root pointing out, spelled so `graph_key` rejects it, is not; one outside
+    // pointing elsewhere outside is; one outside pointing into the root is not.
     let elsewhere = TempDir::new().unwrap();
     fs::write(elsewhere.path().join("far.md"), "# far\n").unwrap();
+    fs::create_dir(elsewhere.path().join("out")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(elsewhere.path().join("far.md"), root.join("linkout.md")).unwrap();
+    {
+        std::os::unix::fs::symlink(elsewhere.path().join("far.md"), root.join("linkout.md"))
+            .unwrap();
+        std::os::unix::fs::symlink("out", elsewhere.path().join("extlink")).unwrap();
+        std::os::unix::fs::symlink(root, elsewhere.path().join("alias")).unwrap();
+    }
     // On a filesystem that ignores case, `DOCS` finds `docs`, so the spelling is
     // not settled; elsewhere it is plainly missing.
     let folds_case = root.join("DOCS").exists();
@@ -492,10 +499,15 @@ fn a_miss_says_whether_its_path_exists() {
             "— no such path under the graph root",
         ));
     }
+    let through_link = elsewhere.path().join("extlink/ghost.md");
     if cfg!(unix) {
         paths.push((
             vec!["nodes", "pipe"],
             "— the path exists, but it is not in the graph",
+        ));
+        paths.push((
+            vec!["nodes", through_link.to_str().unwrap()],
+            "— it resolves outside the graph root",
         ));
     }
     for (args, says) in paths {
@@ -525,6 +537,14 @@ fn a_miss_says_whether_its_path_exists() {
         unsettled.push("a\\b.md".to_string());
         unsettled.push(format!("../{name}/linkout.md"));
         unsettled.push("pipe/".to_string());
+        unsettled.push(
+            elsewhere
+                .path()
+                .join("alias/ghost.md")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        );
     }
     for path in unsettled {
         let message = error(&["nodes", &path]);

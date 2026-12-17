@@ -1212,7 +1212,7 @@ fn not_found_error<'a>(
 /// a pruned directory, a symlink, a special file) is not among the claims.
 enum Absence {
     /// The operand, rejected by `graph_key`, resolves through any symlinks to a
-    /// place outside the graph root.
+    /// place outside the graph root, and is not spelled through a symlink inside it.
     Outside,
     /// No entry has this name in a readable listing, and the filesystem finds
     /// nothing at this spelling either.
@@ -1227,16 +1227,21 @@ impl Absence {
         let Some(key) = key else {
             // `graph_key` gives up lexically on the root itself, on a `..` that
             // climbs out and back in, and on an absolute path spelled off the
-            // root. Only where the path really is decides "outside", and a symlink
-            // as the nearest existing ancestor sits where it is spelled, whatever
-            // it points at, so it settles nothing.
+            // root. Only where the path really is decides "outside". A symlink as
+            // the nearest existing ancestor is in two places, its entry and its
+            // target, and is outside only when both are.
             let root = std::fs::canonicalize(graph_root).ok()?;
             let path = graph_root.join(arg);
             let nearest = path
                 .ancestors()
                 .find(|p| std::fs::symlink_metadata(p).is_ok())?;
             if std::fs::symlink_metadata(nearest).ok()?.is_symlink() {
-                return None;
+                let entry = std::fs::canonicalize(nearest.parent()?)
+                    .ok()?
+                    .join(nearest.file_name()?);
+                if entry.starts_with(&root) {
+                    return None;
+                }
             }
             let real = std::fs::canonicalize(nearest).ok()?;
             return (!real.starts_with(&root)).then_some(Self::Outside);
