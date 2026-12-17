@@ -2,6 +2,17 @@
 
 All notable changes to drft are documented here.
 
+## 0.26.0 (2026-12-16)
+
+### Changed
+
+- **A path that matches no node says what the filesystem settles about it** (#219). When an exact path given to `nodes`, `edges`, `impact`, or `lock` matches nothing and no close node is suggested, the error ends with `— no such path under the graph root`, `— it resolves outside the graph root`, or `— the path exists, but it is not in the graph`. When a glob matches nothing and nothing in the graph sits under its leading literal directory, the `zero-match-selector` hint says that directory does not exist, is outside the graph root, or exists with nothing under it in the graph; those hints carry no `next`. drft makes a claim only where the filesystem settles it, and otherwise the message is unchanged: for example, a path that stays in the root but is spelled with `..`, a path in a different letter case on a filesystem that ignores case, or a directory drft cannot list. drft does not say why a present path is left out of the graph. Exit codes and results are unchanged.
+- **A JSON budget refusal says how many of its bytes are hints, and whether the result would fit without them** (#217). In the JSON output of `nodes`, `edges`, and `impact`, `--max-bytes` counts the hints in the result document, so a hint can push a result that would otherwise fit over the budget. A refusal over a document carrying hints reads `rendered output is N bytes, H of them in hints, exceeding --max-bytes M`, then either says that without the hints it would fit, so resolve what raised them, or that even without the hints it would not fit. Refusals without hints, text output, `graph`, exit codes, and stdout are unchanged. `docs/reading.md` and `docs/rules/README.md` now say a hint never decides an exit code by what it says, but can reach one by its size.
+
+### Removed
+
+- **The unused `notify` and `notify-debouncer-mini` dependencies** (#218), and the crate's `homepage` key, which repeated `repository`. `Cargo.lock` carries 26 fewer packages.
+
 ## 0.25.0 (2026-12-15)
 
 ### Breaking changes
