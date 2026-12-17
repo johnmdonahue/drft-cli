@@ -3,7 +3,6 @@ name = "drft-cli"
 version = "0.25.0"
 categories = ["command-line-utilities", "development-tools"]
 edition = "2024"
-homepage = "https://github.com/johnmdonahue/drft-cli"
 keywords = ["graph", "linter", "dependency-graph", "structural-integrity"]
 license = "MIT"
 readme = "README.md"
@@ -25,8 +24,6 @@ blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 ignore = "0.4"
-notify = "7"
-notify-debouncer-mini = "0.5"
 pulldown-cmark = "0.12"
 saphyr = "0.0.6"
 # saphyr's own event parser, already in the tree. Driving it directly lets the
