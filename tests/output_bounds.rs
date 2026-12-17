@@ -123,6 +123,27 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
     let refused = run("json", hinted, budget);
     assert_eq!(refused.status.code(), Some(2), "the hint's bytes count");
     assert!(refused.stdout.is_empty());
+    // The refusal says how much of the document was hints, so a caller does not
+    // narrow the result when a hint is what pushed it over.
+    let error = parse(&refused.stderr)["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stated: usize = error
+        .split(" of them in hints")
+        .next()
+        .and_then(|head| head.rsplit(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no hint byte count in {error:?}"));
+    let added = json_hinted.stdout.len() - json_plain.stdout.len();
+    assert!(
+        stated >= added && stated < json_hinted.stdout.len(),
+        "{stated} hint bytes stated, the extra hint alone adds {added}: {error}"
+    );
+    assert!(
+        error.ends_with("or resolve what raised the hints"),
+        "{error}"
+    );
 
     let text_plain = run("text", plain, None);
     assert_eq!(

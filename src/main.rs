@@ -168,19 +168,71 @@ fn enforce_output_budget(
     json: bool,
     invocation: &mut Invocation,
 ) -> Result<()> {
-    let bytes = rendered.len();
-    if policy::OUTPUT_GUARD.exceeds(bytes, max_bytes) {
-        let max = max_bytes.expect("an exceeded budget has a limit");
-        invocation.observe_budget_refusal(bytes, max);
-        return Err(OutputBudgetExceeded {
-            message: format!(
-                "rendered output is {bytes} bytes, exceeding --max-bytes {max}; {controls}"
-            ),
-            json,
+    refuse_over_budget(
+        rendered.len(),
+        max_bytes,
+        controls,
+        json,
+        || Ok(0),
+        invocation,
+    )
+}
+
+/// The budget check for a JSON result document carrying the run's hints.
+///
+/// Hints are part of the document, so they count toward the budget. A refusal
+/// says how many bytes they added: without that, a hint's bytes read as the
+/// result's own, and a caller narrows the result when what pushed it over was
+/// the selector or seed that raised the hint.
+fn enforce_document_budget(
+    rendered: &str,
+    document: &serde_json::Value,
+    options: &ProjectionOptions<'_>,
+    invocation: &mut Invocation,
+) -> Result<()> {
+    let hint_bytes = || -> Result<usize> {
+        match document.get(policy::HINTS_FIELD) {
+            Some(serde_json::Value::Array(hints)) if !hints.is_empty() => {
+                let mut bare = document.clone();
+                bare[policy::HINTS_FIELD] = serde_json::Value::Array(Vec::new());
+                let without = serde_json::to_string_pretty(&bare)?.len() + 1;
+                Ok(rendered.len().saturating_sub(without))
+            }
+            _ => Ok(0),
         }
-        .into());
+    };
+    refuse_over_budget(
+        rendered.len(),
+        options.max_bytes,
+        options.controls,
+        true,
+        hint_bytes,
+        invocation,
+    )
+}
+
+/// Refuse output over `--max-bytes`. `hint_bytes` runs only on a refusal, so a
+/// run within budget never renders the document a second time.
+fn refuse_over_budget(
+    bytes: usize,
+    max_bytes: Option<usize>,
+    controls: &str,
+    json: bool,
+    hint_bytes: impl FnOnce() -> Result<usize>,
+    invocation: &mut Invocation,
+) -> Result<()> {
+    if !policy::OUTPUT_GUARD.exceeds(bytes, max_bytes) {
+        return Ok(());
     }
-    Ok(())
+    let max = max_bytes.expect("an exceeded budget has a limit");
+    invocation.observe_budget_refusal(bytes, max);
+    let message = match hint_bytes()? {
+        0 => format!("rendered output is {bytes} bytes, exceeding --max-bytes {max}; {controls}"),
+        hints => format!(
+            "rendered output is {bytes} bytes, {hints} of them in hints, exceeding --max-bytes {max}; {controls}, or resolve what raised the hints"
+        ),
+    };
+    Err(OutputBudgetExceeded { message, json }.into())
 }
 
 /// Print a JSON result document carrying the run's hints, raising the
@@ -207,24 +259,12 @@ fn print_json_document(
                 attach_hints(&mut document, hints, invocation)?;
             }
             let rendered = format!("{}\n", serde_json::to_string_pretty(&document)?);
-            enforce_output_budget(
-                &rendered,
-                options.max_bytes,
-                options.controls,
-                true,
-                invocation,
-            )?;
+            enforce_document_budget(&rendered, &document, &options, invocation)?;
             write_stdout(&rendered, UsageOutputMode::Json, invocation)?;
         }
         None => {
             let rendered = format!("{rendered}\n");
-            enforce_output_budget(
-                &rendered,
-                options.max_bytes,
-                options.controls,
-                true,
-                invocation,
-            )?;
+            enforce_document_budget(&rendered, &document, &options, invocation)?;
             write_stdout(&rendered, UsageOutputMode::Json, invocation)?;
         }
     }
