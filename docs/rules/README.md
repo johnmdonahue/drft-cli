@@ -68,7 +68,7 @@ It fires on three states, which are one fact — no usable baseline: the lockfil
 
 **An empty lockfile still runs the staleness rules. An absent or unparseable one does not.** Absent is the ordinary state of a repo that has never locked, and one finding per file would bury it. Unparseable means the baseline may be intact and merely unreadable, so reporting every node as unlocked would assert something drft cannot know. Empty means a baseline was established and then emptied — every lockable node really is unlocked, and `unlocked-node` says so per node, which is what keeps a promoted rule gating in the state where it matters most.
 
-It is a rule and not a hint because hints never change an exit code. At its default `warn` a first `check` in a new repo reports a warning at exit 0, and a repo that wants a missing baseline to fail its run promotes it:
+It is a rule and not a hint because a hint never decides an exit code. At its default `warn` a first `check` in a new repo reports a warning at exit 0, and a repo that wants a missing baseline to fail its run promotes it:
 
 ```toml
 [rules]
