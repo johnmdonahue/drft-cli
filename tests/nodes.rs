@@ -302,6 +302,277 @@ fn missing_exact_path_errors() {
     assert!(stderr.contains("node not found"), "got: {stderr}");
 }
 
+/// A miss adds what the filesystem settles about its path (missing, outside the
+/// root, or present but not in the graph), so a caller need not list the
+/// directory to tell. Where the filesystem does not settle it, the miss says what
+/// it always said.
+#[test]
+fn a_miss_says_whether_its_path_exists() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        common::config_path(root),
+        format!(
+            "ignore = [\"ignored/**\", \"a/b.md\", \"listonly\"]\n{}",
+            common::DEFAULT_CONFIG
+        ),
+    )
+    .unwrap();
+    for path in ["docs/a.md", "ignored/b.md", "sub/.git/g.md"] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "# x\n").unwrap();
+    }
+    fs::create_dir(root.join("empty")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("docs", root.join("linkdir")).unwrap();
+        std::os::unix::fs::symlink("nowhere.md", root.join("dangling.md")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join("pipe"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        // A backslash is a separator to drft's normalization, not to the file
+        // system, so a name holding one gets no claim. Ignored, so its node
+        // (keyed `a/b.md` by that normalization) does not answer the read.
+        fs::write(root.join("a\\b.md"), "# x\n").unwrap();
+    }
+    // A symlink is outside only when both its entry and its target are. One in the
+    // root pointing out, spelled so `graph_key` rejects it, is not; one outside
+    // pointing elsewhere outside is; one outside pointing into the root is not.
+    let elsewhere = TempDir::new().unwrap();
+    fs::write(elsewhere.path().join("far.md"), "# far\n").unwrap();
+    fs::create_dir(elsewhere.path().join("out")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(elsewhere.path().join("far.md"), root.join("linkout.md"))
+            .unwrap();
+        std::os::unix::fs::symlink("out", elsewhere.path().join("extlink")).unwrap();
+        std::os::unix::fs::symlink(root, elsewhere.path().join("alias")).unwrap();
+    }
+    // On a filesystem that ignores case, `DOCS` finds `docs`, so the spelling is
+    // not settled; elsewhere it is plainly missing.
+    let folds_case = root.join("DOCS").exists();
+
+    let run = |args: &[&str]| {
+        drft_bin()
+            .arg("-C")
+            .arg(root)
+            .args(["--format", "json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let hint = |command: &str, glob: &str| {
+        let output = run(&[command, glob]);
+        assert!(output.status.success(), "{command} {glob}");
+        let v: Value = serde_json::from_slice(&output.stdout).unwrap();
+        v["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "zero-match-selector")
+            .cloned()
+            .unwrap_or_else(|| panic!("no zero-match-selector for {glob}: {v}"))
+    };
+    let mut globs = vec![
+        (
+            "notes/*.md",
+            "matched no nodes; `notes/` does not exist under the graph root",
+        ),
+        (
+            "notes/{a,b}.md",
+            "matched no nodes; `notes/` does not exist under the graph root",
+        ),
+        (
+            "../elsewhere/*.md",
+            "matched no nodes; `../elsewhere/` is outside the graph root",
+        ),
+        (
+            "notes//*.md",
+            "matched no nodes; `notes/` does not exist under the graph root",
+        ),
+        (
+            "ignored/*.md",
+            "matched no nodes; `ignored/` exists, but nothing under it is in the graph",
+        ),
+        (
+            "empty/*.md",
+            "matched no nodes; `empty/` exists, but nothing under it is in the graph",
+        ),
+        (
+            "sub/.git/*.md",
+            "matched no nodes; `sub/.git/` exists, but nothing under it is in the graph",
+        ),
+        // The path is fine, or not settled, so the pattern is what to check:
+        // below a directory with nodes, under a file, with no leading directory,
+        // or spelled through `..`.
+        ("docs/*.rs", "matched no nodes"),
+        ("docs/a.md/*", "matched no nodes"),
+        ("*.rs", "matched no nodes"),
+        ("docs/../notes/*.md", "matched no nodes"),
+    ];
+    if folds_case {
+        globs.push(("Docs/*.md", "matched no nodes"));
+    } else {
+        globs.push((
+            "Docs/*.md",
+            "matched no nodes; `Docs/` does not exist under the graph root",
+        ));
+    }
+    if cfg!(unix) {
+        globs.push((
+            "linkdir/*.rs",
+            "matched no nodes; `linkdir/` exists, but nothing under it is in the graph",
+        ));
+    }
+    for (glob, message) in globs {
+        for command in ["nodes", "edges"] {
+            let h = hint(command, glob);
+            assert_eq!(h["message"], message, "{command} {glob}");
+            if message == "matched no nodes" {
+                assert!(
+                    h["next"].as_str().unwrap().contains("path separator"),
+                    "{glob}: {h}"
+                );
+            } else {
+                assert!(h["next"].is_null(), "{glob}: {h}");
+            }
+        }
+    }
+
+    let error = |args: &[&str]| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let v: Value = serde_json::from_slice(&output.stderr).unwrap();
+        v["error"].as_str().unwrap().to_string()
+    };
+    // Spelled from the canonical root: an absolute path through a symlinked
+    // ancestor (macOS's /var) is not lexically under the root, and gets no claim.
+    let absolute = fs::canonicalize(root).unwrap().join("docs/ghost.md");
+    let mut paths = vec![
+        (
+            vec!["nodes", "notes/"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", "docs/ghost.md"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", absolute.to_str().unwrap()],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["nodes", "../elsewhere.md"],
+            "— it resolves outside the graph root",
+        ),
+        (
+            vec!["nodes", "ignored/b.md"],
+            "— the path exists, but it is not in the graph",
+        ),
+        (
+            vec!["nodes", "sub/.git/g.md"],
+            "— the path exists, but it is not in the graph",
+        ),
+        (
+            vec!["impact", "notes/x.md"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["impact", "ignored/b.md"],
+            "— the path exists, but it is not in the graph",
+        ),
+        (
+            vec!["lock", "notes/x.md"],
+            "— no such path under the graph root",
+        ),
+        (
+            vec!["lock", "ignored/b.md"],
+            "— the path exists, but it is not in the graph",
+        ),
+    ];
+    if !folds_case {
+        paths.push((
+            vec!["nodes", "DOCS/a.md"],
+            "— no such path under the graph root",
+        ));
+    }
+    let through_link = elsewhere.path().join("extlink/ghost.md");
+    if cfg!(unix) {
+        paths.push((
+            vec!["nodes", "pipe"],
+            "— the path exists, but it is not in the graph",
+        ));
+        paths.push((
+            vec!["nodes", through_link.to_str().unwrap()],
+            "— it resolves outside the graph root",
+        ));
+    }
+    for (args, says) in paths {
+        let message = error(&args);
+        assert!(message.ends_with(says), "{args:?}: {message}");
+    }
+    // Where the filesystem does not settle it, the miss says what it always said:
+    // the root itself; paths spelled through `..`; a file used as a directory; a
+    // different case where the filesystem ignores case; and, off Windows, a
+    // symlink that leads nowhere and a name holding a backslash.
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let mut unsettled = vec![
+        ".".to_string(),
+        "docs/..".to_string(),
+        format!("../{name}/docs/a.md"),
+        "docs/../notes/x.md".to_string(),
+        "docs/a.md/x".to_string(),
+        // A trailing slash on a file names no directory.
+        "ignored/b.md/".to_string(),
+    ];
+    if folds_case {
+        unsettled.push("DOCS/a.md".to_string());
+    }
+    if cfg!(unix) {
+        unsettled.push("dangling.md/x".to_string());
+        unsettled.push("linkdir/../docs/ghost.md".to_string());
+        unsettled.push("a\\b.md".to_string());
+        unsettled.push(format!("../{name}/linkout.md"));
+        unsettled.push("pipe/".to_string());
+        // Through the alias, the root's own link is inside; and `..` past a
+        // missing directory climbs from nowhere the filesystem can place.
+        for through in [
+            "alias/ghost.md",
+            "alias/linkout.md/x",
+            "extlink/missing/../../alias/docs/a.md",
+        ] {
+            let path = elsewhere.path().join(through);
+            unsettled.push(path.to_str().unwrap().to_string());
+        }
+    }
+    for path in unsettled {
+        let message = error(&["nodes", &path]);
+        assert_eq!(message, format!("node not found: \"{path}\""));
+    }
+
+    // A directory that can be listed but not searched: the name is absent from the
+    // listing, yet the filesystem cannot say what the spelling finds, so no claim.
+    // Root searches it anyway, which is when there is nothing to check.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let listonly = root.join("listonly");
+        fs::create_dir(&listonly).unwrap();
+        fs::write(listonly.join("r.md"), "# r\n").unwrap();
+        fs::set_permissions(&listonly, fs::Permissions::from_mode(0o444)).unwrap();
+        let denied = fs::symlink_metadata(listonly.join("R.md"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        if denied {
+            let message = error(&["nodes", "listonly/R.md"]);
+            assert_eq!(message, "node not found: \"listonly/R.md\"");
+        }
+        fs::set_permissions(&listonly, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Text output is a node id followed by its indented namespace/field metadata,
 /// one node per block — legible without parsing JSON.
 #[test]

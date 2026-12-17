@@ -1140,9 +1140,11 @@ fn report_lock(
 
 /// Build a "node not found" error, suggesting a key that ends with the given path
 /// (the common "right file, wrong prefix" miss). A bare missing path also considers
-/// the same key with `.md`, but suggestions never participate in selection.
+/// the same key with `.md`, but suggestions never participate in selection. With no
+/// suggestion, the error adds what the filesystem settles about the path, if anything.
 fn not_found_error<'a>(
     keys: impl Iterator<Item = &'a String>,
+    graph_root: &Path,
     path: &str,
     exact: Option<&str>,
 ) -> anyhow::Error {
@@ -1169,7 +1171,14 @@ fn not_found_error<'a>(
     matches.sort();
     matches.dedup();
     match matches.as_slice() {
-        [] => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
+        [] => match Absence::of(graph_root, path, exact) {
+            Some(absence) => anyhow::anyhow!(
+                "node not found: \"{}\" — {}",
+                drft::util::one_line(path),
+                absence.describe()
+            ),
+            None => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
+        },
         [hit] => anyhow::anyhow!(
             "node not found: \"{}\" — did you mean \"{}\"?",
             drft::util::one_line(path),
@@ -1192,6 +1201,159 @@ fn not_found_error<'a>(
                 shown.join(", ")
             )
         }
+    }
+}
+
+/// What a miss can say for certain about its path, read from the filesystem
+/// only after the miss. Without it, a missing path, one drft leaves out, and a
+/// mistyped pattern read alike, and a caller lists the directory to tell them
+/// apart. Where the filesystem does not settle a claim, `of` returns `None` and
+/// the miss says what it always said. Why a present path is left out (an ignore,
+/// a pruned directory, a symlink, a special file) is not among the claims.
+enum Absence {
+    /// The operand, rejected by `graph_key`, resolves through any symlinks to a
+    /// place outside the graph root.
+    Outside,
+    /// No entry has this name in a readable listing, and the filesystem finds
+    /// nothing at this spelling either.
+    Missing,
+    /// An entry with exactly this spelling exists on the path the walk reads, and
+    /// no node is there.
+    NotInGraph,
+}
+
+impl Absence {
+    fn of(graph_root: &Path, arg: &str, key: Option<&str>) -> Option<Self> {
+        let Some(key) = key else {
+            // `graph_key` gives up lexically on the root itself, on a `..` that
+            // climbs out and back in, and on an absolute path spelled off the
+            // root. Only where the path really is decides "outside". A `..` past
+            // the nearest existing ancestor climbs from a place that does not
+            // exist, so it settles nothing. A symlink as that ancestor is in two
+            // places, its entry and its target, and is outside only when both are.
+            let root = std::fs::canonicalize(graph_root).ok()?;
+            let path = graph_root.join(arg);
+            let nearest = path
+                .ancestors()
+                .find(|p| std::fs::symlink_metadata(p).is_ok())?;
+            let climbs = path
+                .strip_prefix(nearest)
+                .ok()?
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+            if climbs {
+                return None;
+            }
+            if std::fs::symlink_metadata(nearest).ok()?.is_symlink() {
+                let entry = std::fs::canonicalize(nearest.parent()?)
+                    .ok()?
+                    .join(nearest.file_name()?);
+                if entry.starts_with(&root) {
+                    return None;
+                }
+            }
+            let real = std::fs::canonicalize(nearest).ok()?;
+            return (!real.starts_with(&root)).then_some(Self::Outside);
+        };
+        // The key spells the operand only when normalization changed nothing that
+        // matters: `..` is collapsed lexically though a symlink may redirect it,
+        // and a backslash becomes a separator off Windows.
+        let lexical = Path::new(arg)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            || (cfg!(not(windows)) && arg.contains('\\'));
+        if lexical {
+            return None;
+        }
+        // Walk the key one component at a time, comparing exact names: a
+        // case-insensitive or normalizing filesystem would otherwise report a
+        // differently spelled path as present, or as absent.
+        let mut path = graph_root.to_path_buf();
+        for part in key.split('/') {
+            let spelled = std::fs::read_dir(&path)
+                .ok()?
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry.file_name() == std::ffi::OsStr::new(part));
+            if !spelled {
+                return match std::fs::symlink_metadata(path.join(part)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Missing),
+                    _ => None,
+                };
+            }
+            path.push(part);
+        }
+        // A trailing slash claims a directory; on anything else the operand names
+        // nothing, and "exists" would be false.
+        if arg.ends_with('/') && !path.is_dir() {
+            return None;
+        }
+        Some(Self::NotInGraph)
+    }
+
+    fn describe(&self) -> &'static str {
+        match self {
+            Self::Outside => "it resolves outside the graph root",
+            Self::Missing => "no such path under the graph root",
+            Self::NotInGraph => "the path exists, but it is not in the graph",
+        }
+    }
+}
+
+/// The leading directory of a glob, before its first component carrying a glob
+/// metacharacter: `notes` for `notes/*.md`, none for `*.md`.
+fn literal_dir(pattern: &str) -> Option<&str> {
+    let len: usize = pattern
+        .split('/')
+        .take_while(|component| !has_glob_meta(component))
+        .map(|component| component.len() + 1)
+        .sum();
+    (len > 0).then(|| &pattern[..len - 1])
+}
+
+/// The zero-match hint for a glob. When nothing in the graph sits below the
+/// glob's leading directory and the filesystem says why, the hint says that;
+/// otherwise it keeps the advice to check the pattern.
+fn zero_match_hint(composed: &drft::model::Graph, graph_root: &Path, selector: &str) -> Hint {
+    let pattern_advice = || {
+        Hint::new("zero-match-selector", "matched no nodes")
+            .at(selector)
+            .with_next(
+                "check the pattern against node keys — `*` stops at a path \
+                 separator, `**` crosses it",
+            )
+    };
+    let Some(dir) = literal_dir(selector) else {
+        return pattern_advice();
+    };
+    let key = graph_key(graph_root, dir);
+    // Nodes below the directory mean the path is fine and the pattern missed.
+    // The directory's own node does not count: it can stay in the graph when an
+    // ignore removes everything under it.
+    if let Some(key) = key.as_deref() {
+        let below = format!("{key}/");
+        if composed.nodes.keys().any(|k| k.starts_with(&below)) {
+            return pattern_advice();
+        }
+    }
+    let shown = drft::util::one_line(dir.trim_end_matches('/'));
+    let said = |message: String| Hint::new("zero-match-selector", message).at(selector);
+    match Absence::of(graph_root, dir, key.as_deref()) {
+        Some(Absence::Outside) => said(format!(
+            "matched no nodes; `{shown}/` is outside the graph root"
+        )),
+        Some(Absence::Missing) => said(format!(
+            "matched no nodes; `{shown}/` does not exist under the graph root"
+        )),
+        Some(Absence::NotInGraph)
+            if graph_root.join(key.as_deref().unwrap_or_default()).is_dir() =>
+        {
+            said(format!(
+                "matched no nodes; `{shown}/` exists, but nothing under it is in the graph"
+            ))
+        }
+        // A leading component that is not a directory, or a path the filesystem
+        // does not settle: the pattern is still the thing to check.
+        Some(Absence::NotInGraph) | None => pattern_advice(),
     }
 }
 
@@ -1223,6 +1385,7 @@ fn impact_seeds(
             let key = seed_key(path).ok_or_else(|| {
                 not_found_error(
                     composed.nodes.keys(),
+                    graph_root,
                     path,
                     graph_key(graph_root, path).as_deref(),
                 )
@@ -1404,6 +1567,7 @@ fn resolve_lock_node(
     }
     Err(not_found_error(
         composed.nodes.keys().chain(existing.nodes.keys()),
+        graph_root,
         path,
         exact.as_deref(),
     ))
@@ -1889,14 +2053,7 @@ fn resolve_selector(
         // an empty answer rather than an error — but an empty answer reads exactly
         // like a clean one, which is what the hint is for.
         if matched.is_empty() {
-            hints.push(
-                Hint::new("zero-match-selector", "matched no nodes")
-                    .at(selector)
-                    .with_next(
-                        "check the pattern against node keys — `*` stops at a path \
-                         separator, `**` crosses it",
-                    ),
-            );
+            hints.push(zero_match_hint(composed, graph_root, selector));
         }
         return Ok(matched);
     }
@@ -1938,6 +2095,7 @@ fn resolve_selector(
     if matched.is_empty() && !names_dir {
         return Err(not_found_error(
             composed.nodes.keys(),
+            graph_root,
             selector,
             prefix.as_deref(),
         ));

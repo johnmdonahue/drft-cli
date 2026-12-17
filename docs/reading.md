@@ -26,7 +26,7 @@ These are projections, not traversals. `drft impact` walks the graph to answer "
 
 `drft impact <path>...` traverses the current graph from exact seed paths. Its default inbound direction finds dependents; `--direction outbound` finds dependencies, and `--direction both` follows either direction. `--depth` bounds the hops, with `--depth all` traversing the full reachable set.
 
-A seed is a node, or a path that current edges still target, such as a deleted file: the files still linking it are its dependents. A path that is neither exits 2, with a suggestion when one matches. Pass `-` to read seed paths from stdin, one per line or NUL-separated, resolved against the start directory as arguments are. Each listed path that is not a seed is skipped and named in an `unmatched-stdin-path` hint, because such lists usually come from another tool and name files outside the graph. An empty list raises `no-stdin-paths`. With Git, `git diff --no-renames --name-only --relative -z <rev>` lists the paths relative to the start directory, NUL-separated so no name is quoted, and with both names of a rename, since files still linking the old name are its dependents. `--config -` and `impact -` cannot share stdin, so that combination exits 2.
+A seed is a node, or a path that current edges still target, such as a deleted file: the files still linking it are its dependents. A path that is neither exits 2. It suggests a close node when one exists, and otherwise may say what the filesystem settles about the path, as for a selector ([Selectors](#selectors)). Pass `-` to read seed paths from stdin, one per line or NUL-separated, resolved against the start directory as arguments are. Each listed path that is not a seed is skipped and named in an `unmatched-stdin-path` hint, because such lists usually come from another tool and name files outside the graph. An empty list raises `no-stdin-paths`. With Git, `git diff --no-renames --name-only --relative -z <rev>` lists the paths relative to the start directory, NUL-separated so no name is quoted, and with both names of a rename, since files still linking the old name are its dependents. `--config -` and `impact -` cannot share stdin, so that combination exits 2.
 
 Each impacted node carries every edge, in the traversed direction, between it and a node one hop nearer the seeds. A node one hop from two seeds therefore names both: walking inbound, a node linking two seeds; outbound, a node two seeds link. A seed one hop from another seed in the traversed direction is reported too, at depth 1 and marked as a seed, because a caller that changed both still has to check one against the other. Walking inbound, that is a seed linking another seed; outbound, a seed another seed links; both ways, either. Each edge lists its links: the line in the source file and the destination as its parser read it, before path resolution, fragment included. An edge no parser located, such as a symlink's, lists none.
 
@@ -61,7 +61,15 @@ Selector expansion is a reader affordance only. Writers like `drft lock` stay ex
 
 `drft nodes` and `drft edges` require at least one selector or an explicit `--all`. A missing selector errors in every environment, so an empty shell expansion cannot turn a scoped read into the whole graph. You may combine `--all` with `--namespace` and `--field`, but not with a selector. `drft lock` uses the same explicit spelling because the whole-graph form makes a durable claim that every node was reviewed.
 
-An exact path that matches nothing is a likely typo: the command errors (exit 2) with a suggestion. A glob that matches nothing is a legitimate empty result (exit 0) — it answers which files match, and none do.
+An exact path that matches nothing is a likely typo: the command errors (exit 2). So does a bare directory that is not a node. The error suggests a close node when one exists. Otherwise, where the filesystem settles it, the error adds one of three facts:
+
+- no such path under the graph root;
+- it resolves outside the graph root;
+- the path exists, but it is not in the graph.
+
+Where the filesystem does not settle it, the error adds nothing. Examples are a path that stays in the root but is spelled with `..`, a path in a different letter case on a filesystem that ignores case, and a directory drft cannot list. drft does not say why a present path is left out of the graph: an ignore source, the config's `ignore`, a pruned directory such as `.git`, a symlinked directory, or a special file.
+
+A glob that matches nothing is a legitimate empty result (exit 0). It answers which files match, and none do, with a `zero-match-selector` hint. When nothing in the graph sits under the glob's leading directory, and the filesystem settles why, the hint says that directory does not exist, is outside the graph root, or exists with nothing under it in the graph. Otherwise it advises checking the pattern.
 
 ## Narrowing with `--namespace` and `--field`
 
