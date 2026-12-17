@@ -537,14 +537,16 @@ fn a_miss_says_whether_its_path_exists() {
         unsettled.push("a\\b.md".to_string());
         unsettled.push(format!("../{name}/linkout.md"));
         unsettled.push("pipe/".to_string());
-        unsettled.push(
-            elsewhere
-                .path()
-                .join("alias/ghost.md")
-                .to_str()
-                .unwrap()
-                .to_string(),
-        );
+        // Through the alias, the root's own link is inside; and `..` past a
+        // missing directory climbs from nowhere the filesystem can place.
+        for through in [
+            "alias/ghost.md",
+            "alias/linkout.md/x",
+            "extlink/missing/../../alias/docs/a.md",
+        ] {
+            let path = elsewhere.path().join(through);
+            unsettled.push(path.to_str().unwrap().to_string());
+        }
     }
     for path in unsettled {
         let message = error(&["nodes", &path]);
