@@ -135,7 +135,7 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
         .and_then(|head| head.rsplit(' ').next())
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("no hint byte count in {error:?}"));
-    // Measured independently: the same document with its hints emptied.
+    // Re-rendered here with its hints emptied, rather than read back from the count.
     let mut bare_document = parse(&json_hinted.stdout);
     bare_document["hints"] = serde_json::json!([]);
     let bare = serde_json::to_string_pretty(&bare_document).unwrap().len() + 1;
@@ -171,6 +171,16 @@ fn a_json_hint_counts_toward_the_budget_and_a_text_hint_does_not() {
     assert!(
         run("text", hinted, budget).status.success(),
         "a text hint costs no stdout bytes"
+    );
+    // A refusal whose stdout carries no hints keeps the plain wording.
+    let refused = run("text", hinted, Some(text_plain.stdout.len() - 1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "bytes, exceeding --max-bytes {}; narrow it",
+            text_plain.stdout.len() - 1
+        )),
+        "{stderr}"
     );
 }
 
