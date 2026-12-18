@@ -523,9 +523,10 @@ struct Candidate {
 }
 
 /// A mapping key as a path step, spelled as [`json_key`] spells it for the
-/// metadata, so a key path addresses the value the metadata keeps. A list or
-/// mapping key spelled like a sibling key shares its slot, and the metadata
-/// keeps one value for both.
+/// metadata, so a key path addresses the value there. The exception: a list or
+/// mapping key whose JSON text matches a sibling key shares that key's step,
+/// the metadata keeps only the later value, and a path through the earlier key
+/// can find another value or none.
 fn key_step(key: &MarkedYaml) -> KeyStep {
     KeyStep::Key(json_key(key).unwrap_or_default())
 }
@@ -1081,9 +1082,9 @@ mod tests {
     #[test]
     fn a_key_path_runs_from_the_root_to_the_value() {
         // Two keys naming one target on one line, a list, a list of mappings,
-        // and a nested mapping under a matched key: each value keeps the path
-        // that tells its relation apart from the others.
-        let content = "---\nsources: [a.md]\nrel: {sources: b.md, see_also: b.md}\nreviews:\n  - subject: c.md\n    verdict: approved\nmeta:\n  sources:\n    build: [d.md]\n---\n";
+        // a nested mapping under a matched key, and custom tags above and below
+        // one: each value keeps the path that tells its relation apart.
+        let content = "---\nsources: [a.md]\nrel: {sources: b.md, see_also: b.md}\nreviews:\n  - subject: c.md\n    verdict: approved\nmeta:\n  sources:\n    build: [d.md]\nboxed: !box {sources: !list [!item e.md, f.md]}\n---\n";
         assert_eq!(
             keyed(content, &["sources", "see_also", "subject"]),
             vec![
@@ -1097,6 +1098,14 @@ mod tests {
                 (
                     "d.md".into(),
                     vec![key("meta"), key("sources"), key("build"), KeyStep::Index(0)]
+                ),
+                (
+                    "e.md".into(),
+                    vec![key("boxed"), key("sources"), KeyStep::Index(0)]
+                ),
+                (
+                    "f.md".into(),
+                    vec![key("boxed"), key("sources"), KeyStep::Index(1)]
                 ),
             ]
         );
