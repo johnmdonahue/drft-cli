@@ -99,7 +99,7 @@ fn missing_keys(block: Option<&Map<String, Value>>, required_keys: &[String]) ->
 }
 
 /// Name each key `block` declares outside `closed`, in the metadata's order,
-/// or `None` when every key is allowed.
+/// which is sorted rather than the file's, or `None` when every key is allowed.
 fn unknown_keys(block: &Map<String, Value>, closed: &[&str]) -> Option<String> {
     let unknown: Vec<&str> = block
         .keys()
@@ -126,12 +126,21 @@ fn quoted<'a>(keys: impl Iterator<Item = &'a str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use super::{missing_keys, quoted};
 
     #[test]
     fn a_key_holding_a_backtick_cannot_read_as_two_keys() {
         assert_eq!(quoted(["a`, `b"].into_iter()), r#""a`, `b""#);
         assert_eq!(quoted(["a", "b"].into_iter()), "`a`, `b`");
         assert_eq!(quoted([""].into_iter()), r#""""#);
+    }
+
+    #[test]
+    fn missing_key_names_quote_a_backtick_the_same_way() {
+        let required = ["x`y".to_string(), "z".to_string()];
+        assert_eq!(
+            missing_keys(None, &required).as_deref(),
+            Some(r#""x`y", `z`"#)
+        );
     }
 }

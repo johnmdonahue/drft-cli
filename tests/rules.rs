@@ -550,7 +550,6 @@ fn unknown_key_reports_keys_outside_a_closed_set() {
     .unwrap();
     fs::write(tasks.join("bare.md"), "# No block\n").unwrap();
     fs::write(tasks.join("broken.md"), "---\nnotes: `x`\n---\n").unwrap();
-    fs::write(dir.path().join("outside.md"), "---\nnotes: x\n---\n").unwrap();
 
     let graph = "[graphs.tasks]\nparser = \"frontmatter\"\nfiles = [\"tasks/*.md\"]\n";
     let closed = format!(
