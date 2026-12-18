@@ -523,7 +523,9 @@ struct Candidate {
 }
 
 /// A mapping key as a path step, spelled as [`json_key`] spells it for the
-/// metadata, so a key path always addresses a value in the node's metadata.
+/// metadata, so a key path addresses the value the metadata keeps. A list or
+/// mapping key spelled like a sibling key shares its slot, and the metadata
+/// keeps one value for both.
 fn key_step(key: &MarkedYaml) -> KeyStep {
     KeyStep::Key(json_key(key).unwrap_or_default())
 }

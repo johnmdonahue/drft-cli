@@ -14,7 +14,7 @@ The frontmatter parser extracts YAML frontmatter from files. It serves two purpo
 
 The parser extracts one type of link. Each becomes an edge with parser provenance `frontmatter` in the graph. Every edge carries an `occurrences` array in its `frontmatter` metadata, one entry per value, each recording the 1-based source `line` where that value appears and the `key_path` that reached it. `drft graph` exposes the array; `drft impact` reads the lines to point a review at the exact reference.
 
-`key_path` is the path from the block's root to the value: a JSON array of mapping keys (strings) and sequence indices (integers), the form jq's `getpath` takes. It addresses the value in the declaring node's [metadata](#metadata) for the same graph, and dropping its trailing steps addresses the entry holding the value's siblings. Two keys naming one target stay separate occurrences, even on one line. With `edge_keys = ["depends_on", "subject"]`:
+`key_path` is the path from the block's root to the value: a JSON array of mapping keys (strings) and sequence indices (integers), the form jq's `getpath` takes. It addresses the value in the declaring node's [metadata](#metadata) for the same graph, and dropping its trailing steps addresses the entry holding the value's siblings. Read that metadata whole: `--field` drops list entries that lack the field, which shifts the indices after them. A key that is itself a list or mapping is spelled as its JSON text, and where that text matches another key in the same mapping, the metadata keeps one value and both paths find it. Two keys naming one target stay separate occurrences, even on one line. With `edge_keys = ["depends_on", "subject"]`:
 
 ```yaml
 depends_on: [setup.md] # key_path ["depends_on", 0]

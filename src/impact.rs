@@ -820,8 +820,8 @@ mod tests {
         meta.insert(
             "@meta".into(),
             json!({ "occurrences": [
-                { "line": 2, "key_path": ["rel", "see_also"] },
-                { "line": 2, "key_path": ["rel", "depends_on"] }
+                { "line": 2, "key_path": ["rel", 1, "see_also"] },
+                { "line": 2, "key_path": ["rel", 0, "depends_on"] }
             ] }),
         );
         g.add_edge(Edge::with_metadata("dependent.md", "dep.md", meta));
@@ -829,8 +829,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&impacted[0].edges[0].links).unwrap(),
             json!([
-                { "line": 2, "written": "dep.md", "key_path": ["rel", "depends_on"] },
-                { "line": 2, "written": "dep.md", "key_path": ["rel", "see_also"] }
+                { "line": 2, "written": "dep.md", "key_path": ["rel", 0, "depends_on"] },
+                { "line": 2, "written": "dep.md", "key_path": ["rel", 1, "see_also"] }
             ])
         );
     }
