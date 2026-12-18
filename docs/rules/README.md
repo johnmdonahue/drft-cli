@@ -7,7 +7,7 @@ sources:
   - ../../src/config.rs
   - ../../src/parsers/frontmatter.rs
   - ../../src/builders/frontmatter.rs
-  - ../../src/rules/required.rs
+  - ../../src/rules/keys.rs
 ---
 
 # Rules
@@ -26,25 +26,28 @@ stale-edge = "error"
 
 ## Built-in rules
 
-The rule set is deliberately drift-focused. [`staleness.rs`](../../src/rules/staleness.rs) derives the drift findings by joining the graph to the lockfile; [`structural.rs`](../../src/rules/structural.rs) derives the findings about graph shape; [`required.rs`](../../src/rules/required.rs) checks the keys a frontmatter graph requires. The parsers and the graph build raise the `unreadable-*` findings.
+The rule set is deliberately drift-focused. [`staleness.rs`](../../src/rules/staleness.rs) derives the drift findings by joining the graph to the lockfile; [`structural.rs`](../../src/rules/structural.rs) derives the findings about graph shape; [`keys.rs`](../../src/rules/keys.rs) checks the keys a frontmatter graph requires or allows. The parsers and the graph build raise the `unreadable-*` findings.
 
-| Rule                     | When                                                                   |
-| ------------------------ | ---------------------------------------------------------------------- |
-| `stale-node`             | A node's current hash differs from its locked hash                     |
-| `stale-edge`             | An edge's locked target hash differs from the target's                 |
-| `new-edge`               | A current edge is not in its source's lock entry                       |
-| `removed-edge`           | The lockfile has an edge absent from the graph                         |
-| `removed-node`           | The lockfile has a node absent from the graph                          |
-| `unresolved-edge`        | An edge target has no defining node (URIs excepted)                    |
-| `unresolved-fragment`    | A link's `#fragment` names no anchor its target defines                |
-| `detached-node`          | A node has no inbound or outbound edges (directories excepted)         |
-| `unlocked-node`          | A lockable node has no lock entry, so it has no baseline               |
-| `no-baseline`            | The lockfile is absent or has no entries, so nothing is checked        |
-| `unreadable-frontmatter` | A recognized block cannot be read completely as a YAML mapping         |
-| `unreadable-text`        | A matched text file is not valid UTF-8                                 |
-| `missing-key`            | A file in a frontmatter graph's scope lacks one of its `required_keys` |
+| Rule                     | When                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `stale-node`             | A node's current hash differs from its locked hash                           |
+| `stale-edge`             | An edge's locked target hash differs from the target's                       |
+| `new-edge`               | A current edge is not in its source's lock entry                             |
+| `removed-edge`           | The lockfile has an edge absent from the graph                               |
+| `removed-node`           | The lockfile has a node absent from the graph                                |
+| `unresolved-edge`        | An edge target has no defining node (URIs excepted)                          |
+| `unresolved-fragment`    | A link's `#fragment` names no anchor its target defines                      |
+| `detached-node`          | A node has no inbound or outbound edges (directories excepted)               |
+| `unlocked-node`          | A lockable node has no lock entry, so it has no baseline                     |
+| `no-baseline`            | The lockfile is absent or has no entries, so nothing is checked              |
+| `unreadable-frontmatter` | A recognized block cannot be read completely as a YAML mapping               |
+| `unreadable-text`        | A matched text file is not valid UTF-8                                       |
+| `missing-key`            | A file in a frontmatter graph's scope lacks one of its `required_keys`       |
+| `unknown-key`            | A file in a closed frontmatter graph's scope carries a key it does not allow |
 
 **A record without its required keys is reported, not passed.** A frontmatter graph that declares `required_keys` states which top-level keys each file in its scope carries. `missing-key` names each file that lacks one, the keys it lacks, and the graph requiring them. A file with no frontmatter block lacks every key, so it cannot drop out of the collection unnoticed. A key with any value, null or empty included, is present: the rule checks that a key exists, not what it holds. When a file's block cannot be read, or its bytes are not UTF-8, `unreadable-frontmatter` or `unreadable-text` stands in for `missing-key` if it is at least as severe, so a gate on `missing-key` alone still fails. `impact` does not carry `missing-key`, because a missing key says nothing about whether a dependency read is complete. See [the configuration reference](../config.md#graphs) for the declaration.
+
+**A record with a key its graph does not allow is reported, not passed.** A frontmatter graph that declares `allowed_keys` closes its key set to those keys and its `required_keys`. `unknown-key` names each file in scope that carries any other top-level key, the keys it carries, the graph, and the keys the graph allows. Only top-level keys are checked: whatever an allowed key holds, nested keys included, passes. A misspelled or retired key is the usual cause; rename it, or move its value under the key that replaced it, rather than deleting what it held. A file with no block declares nothing, and a block that is not valid YAML or bytes that are not UTF-8 yield no keys, so none of them raises it; the last two raise `unreadable-frontmatter` or `unreadable-text` instead. `impact` does not carry `unknown-key`, for the same reason it does not carry `missing-key`. See [the configuration reference](../config.md#graphs) for the declaration.
 
 **A text graph that cannot decode a matched file reports the file.** The raw bytes remain in the `@fs` graph and keep their byte-for-byte hash, but markdown and frontmatter graphs require valid UTF-8. `unreadable-text` names a file that matches one or more text graphs and says those graphs could not read its edges or metadata. One finding carries every affected graph namespace when their globs overlap. Files outside every text graph stay quiet, so binary assets are not treated as broken text.
 

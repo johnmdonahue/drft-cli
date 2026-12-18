@@ -499,6 +499,99 @@ fn impact_does_not_report_missing_keys() {
     assert!(missing.is_empty(), "{missing:?}");
 }
 
+/// Run `--format json check` with `config` and return its exit code and the
+/// `unknown-key` findings as sorted (subject, message) pairs.
+fn unknown_keys(dir: &std::path::Path, config: &str) -> (Option<i32>, Vec<(String, String)>) {
+    fs::write(common::config_path(dir), config).unwrap();
+    let output = drft_bin()
+        .args(["-C", dir.to_str().unwrap(), "--format", "json", "check"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut unknown: Vec<(String, String)> = json["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding["name"] == "unknown-key")
+        .map(|finding| {
+            assert_eq!(finding["_graphs"], serde_json::json!(["@tasks"]));
+            (
+                finding["subject"].as_str().unwrap().to_string(),
+                finding["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    unknown.sort();
+    (output.status.code(), unknown)
+}
+
+/// `allowed_keys` closes a graph's key set: the required keys plus the allowed
+/// ones. Each file in scope declaring a top-level key outside it raises
+/// `unknown-key`, naming those keys and the set; a nested key, a file with no
+/// block, and an unreadable block declare nothing unknown; and the rule
+/// promotes to `error`.
+#[test]
+fn unknown_key_reports_keys_outside_a_closed_set() {
+    let dir = TempDir::new().unwrap();
+    let tasks = dir.path().join("tasks");
+    fs::create_dir(&tasks).unwrap();
+    fs::write(tasks.join("plain.md"), "---\ntitle: A\nstatus: open\n---\n").unwrap();
+    // An allowed key may be absent, and holds anything when present, nested
+    // keys included.
+    fs::write(
+        tasks.join("owned.md"),
+        "---\ntitle: A\nstatus: open\nowner: {name: x, notes: y}\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        tasks.join("extra.md"),
+        "---\ntitle: A\nnotes: x\nstatus: open\nfindings: [a.md]\n---\n",
+    )
+    .unwrap();
+    fs::write(tasks.join("bare.md"), "# No block\n").unwrap();
+    fs::write(tasks.join("broken.md"), "---\nnotes: `x`\n---\n").unwrap();
+
+    let graph = "[graphs.tasks]\nparser = \"frontmatter\"\nfiles = [\"tasks/*.md\"]\n";
+    let closed = format!(
+        "{graph}required_keys = [\"title\", \"status\"]\nallowed_keys = [\"status\", \"owner\"]\n"
+    );
+    let (code, unknown) = unknown_keys(dir.path(), &closed);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        unknown,
+        vec![(
+            "tasks/extra.md".to_string(),
+            "declares `findings`, `notes`, which @tasks does not allow; it allows `title`, `status`, `owner`"
+                .to_string()
+        )]
+    );
+
+    let (code, unknown) = unknown_keys(
+        dir.path(),
+        &format!("{closed}\n[rules]\nunknown-key = \"error\"\n"),
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+
+    // Without `allowed_keys` the set stays open, whatever is required.
+    let (_, unknown) = unknown_keys(dir.path(), &format!("{graph}required_keys = [\"title\"]\n"));
+    assert!(unknown.is_empty(), "{unknown:?}");
+
+    // An empty list with nothing required allows no key at all.
+    let (_, unknown) = unknown_keys(dir.path(), &format!("{graph}allowed_keys = []\n"));
+    let subjects: Vec<&str> = unknown.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        subjects,
+        ["tasks/extra.md", "tasks/owned.md", "tasks/plain.md"]
+    );
+    assert!(
+        unknown[2]
+            .1
+            .ends_with("@tasks does not allow; it allows no keys"),
+        "{unknown:?}"
+    );
+}
+
 /// A file selected by text graphs cannot disappear at the UTF-8 decode seam.
 /// The finding is one per file even when graph scopes overlap, and it carries
 /// every namespace that could not read the file.

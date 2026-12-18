@@ -2,7 +2,7 @@
 //! structural findings, orchestrated by [`check`].
 
 pub mod check;
-pub mod required;
+pub mod keys;
 pub mod staleness;
 pub mod structural;
 

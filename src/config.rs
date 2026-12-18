@@ -120,6 +120,10 @@ pub struct GraphConfig {
     /// `frontmatter` only: the top-level keys every file in scope must carry,
     /// checked by `missing-key`. Empty means nothing is required.
     pub required_keys: Vec<String>,
+    /// `frontmatter` only: with `required_keys`, the closed set of top-level
+    /// keys a file in scope may declare, checked by `unknown-key`. `None` means
+    /// any key is allowed; empty means only the required keys are.
+    pub allowed_keys: Option<Vec<String>>,
 }
 
 /// `deny_unknown_fields` so a key the parser does not support is a hard error
@@ -132,6 +136,7 @@ struct RawGraph {
     parser: String,
     edge_keys: Option<Vec<String>>,
     required_keys: Option<Vec<String>>,
+    allowed_keys: Option<Vec<String>>,
 }
 
 // ── Rule config ────────────────────────────────────────────────
@@ -260,6 +265,7 @@ const BUILTIN_RULES: &[&str] = &[
     "unreadable-frontmatter",
     "unreadable-text",
     "missing-key",
+    "unknown-key",
 ];
 
 /// Parsers a graph may declare. `fs` is the implicit base graph (a provider, not
@@ -271,7 +277,7 @@ const KNOWN_PARSERS: &[&str] = &["markdown", "frontmatter"];
 /// YAML — is not a claim about what a file can be cited by.
 const PARSERS_WITH_ANCHORS: &[&str] = &["markdown"];
 
-/// Parsers that accept `edge_keys` and `required_keys`. Markdown has no keyed
+/// Parsers that accept `edge_keys`, `required_keys`, and `allowed_keys`. Markdown has no keyed
 /// structure to scope.
 const PARSERS_WITH_KEYS: &[&str] = &["frontmatter"];
 
@@ -423,13 +429,14 @@ impl Config {
                         KNOWN_PARSERS.join(", ")
                     );
                 }
-                // `edge_keys` and `required_keys` scope a keyed structure; only
-                // the frontmatter parser has one. Accepting either elsewhere would
+                // `edge_keys` and the key sets scope a keyed structure; only
+                // the frontmatter parser has one. Accepting any of them elsewhere would
                 // reintroduce exactly the silent no-op that made `edge_keys`
                 // unfindable in the first place (#71).
                 for (field, declared) in [
                     ("edge_keys", raw.edge_keys.is_some()),
                     ("required_keys", raw.required_keys.is_some()),
+                    ("allowed_keys", raw.allowed_keys.is_some()),
                 ] {
                     if declared && !PARSERS_WITH_KEYS.contains(&raw.parser.as_str()) {
                         anyhow::bail!(
@@ -440,16 +447,27 @@ impl Config {
                     }
                 }
                 // An empty name is a slip rather than a key an author means to
-                // require, and a repeat would report one missing key twice.
-                let required_keys = raw.required_keys.unwrap_or_default();
-                for (index, key) in required_keys.iter().enumerate() {
-                    if key.is_empty() {
-                        anyhow::bail!("`required_keys` in graph \"{name}\" names an empty key");
-                    }
-                    if required_keys[..index].contains(key) {
-                        anyhow::bail!("`required_keys` in graph \"{name}\" names \"{key}\" twice");
+                // require or allow, and a repeat within one list is a slip too:
+                // a repeated required key would be reported missing twice. A key
+                // both required and allowed is not a slip, since listing the
+                // whole set under `allowed_keys` reads naturally.
+                for (field, keys) in [
+                    ("required_keys", &raw.required_keys),
+                    ("allowed_keys", &raw.allowed_keys),
+                ] {
+                    for (index, key) in keys.iter().flatten().enumerate() {
+                        if key.is_empty() {
+                            anyhow::bail!("`{field}` in graph \"{name}\" names an empty key");
+                        }
+                        if keys
+                            .as_deref()
+                            .is_some_and(|keys| keys[..index].contains(key))
+                        {
+                            anyhow::bail!("`{field}` in graph \"{name}\" names \"{key}\" twice");
+                        }
                     }
                 }
+                let required_keys = raw.required_keys.unwrap_or_default();
                 if let Some(files) = &raw.files {
                     reject_negated(
                         source,
@@ -465,6 +483,7 @@ impl Config {
                         parser: raw.parser,
                         edge_keys: raw.edge_keys.unwrap_or_default(),
                         required_keys,
+                        allowed_keys: raw.allowed_keys,
                     },
                 );
             }
@@ -965,35 +984,59 @@ mod tests {
     }
 
     #[test]
-    fn required_keys_must_name_distinct_keys() {
-        for (keys, expected) in [
-            ("[\"\"]", "names an empty key"),
-            ("[\"title\", \"title\"]", "names \"title\" twice"),
-        ] {
-            let dir = TempDir::new().unwrap();
-            fs::write(
-                config_path(dir.path()),
-                format!("[graphs.fm]\nparser = \"frontmatter\"\nrequired_keys = {keys}\n"),
-            )
-            .unwrap();
-            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
-            assert!(err.contains(expected), "got: {err}");
+    fn key_lists_must_name_distinct_keys() {
+        for field in ["required_keys", "allowed_keys"] {
+            for (keys, expected) in [
+                ("[\"\"]", "names an empty key"),
+                ("[\"title\", \"title\"]", "names \"title\" twice"),
+            ] {
+                let dir = TempDir::new().unwrap();
+                fs::write(
+                    config_path(dir.path()),
+                    format!("[graphs.fm]\nparser = \"frontmatter\"\n{field} = {keys}\n"),
+                )
+                .unwrap();
+                let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+                assert!(
+                    err.contains(&format!("`{field}` in graph \"fm\" {expected}")),
+                    "got: {err}"
+                );
+            }
         }
     }
 
     #[test]
-    fn required_keys_on_markdown_parser_errors() {
+    fn a_key_both_required_and_allowed_loads() {
         let dir = TempDir::new().unwrap();
         fs::write(
             config_path(dir.path()),
-            "[graphs.md]\nparser = \"markdown\"\nrequired_keys = [\"title\"]\n",
+            "[graphs.fm]\nparser = \"frontmatter\"\nrequired_keys = [\"title\"]\nallowed_keys = [\"title\", \"owner\"]\n",
         )
         .unwrap();
-        let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
-        assert!(
-            err.contains("`required_keys` is not supported by the \"markdown\" parser"),
-            "got: {err}"
+        let config = Config::load(dir.path()).unwrap();
+        assert_eq!(
+            config.graphs["fm"].allowed_keys,
+            Some(vec!["title".to_string(), "owner".to_string()])
         );
+    }
+
+    #[test]
+    fn key_lists_on_markdown_parser_error() {
+        for field in ["required_keys", "allowed_keys"] {
+            let dir = TempDir::new().unwrap();
+            fs::write(
+                config_path(dir.path()),
+                format!("[graphs.md]\nparser = \"markdown\"\n{field} = [\"title\"]\n"),
+            )
+            .unwrap();
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(
+                err.contains(&format!(
+                    "`{field}` is not supported by the \"markdown\" parser"
+                )),
+                "got: {err}"
+            );
+        }
     }
 
     #[test]
