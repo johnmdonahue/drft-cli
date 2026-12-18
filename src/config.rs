@@ -34,8 +34,8 @@ fn reject_negated(source: &str, key: &str, patterns: &[String], remedy: Remedy) 
 /// keeps it a root-relative path the walk can match; anything else gets the
 /// general advice rather than an entry that would need its own review. The walk
 /// skips a matched directory without pruning beneath it, so `archive/` becomes
-/// `archive/**`, and a suggestion not ending in `**` carries a reminder, since a
-/// bare `archive` cannot be told from a file name.
+/// `archive/**`, and a suggestion not ending in `/**` carries a reminder, since
+/// a bare `archive` cannot be told from a file name.
 fn files_remedy(rest: &str, has_ignore: bool) -> String {
     let keep = "to drop them from this graph only, list the paths it keeps instead";
     let body = rest.strip_suffix('/').unwrap_or(rest);
@@ -58,7 +58,7 @@ fn files_remedy(rest: &str, has_ignore: bool) -> String {
     } else {
         rest.to_string()
     };
-    let directory = if glob.ends_with("**") {
+    let directory = if glob.ends_with("/**") {
         ""
     } else {
         " A pattern naming a directory needs `/**` to cover the files beneath it."
@@ -847,12 +847,15 @@ mod tests {
             "old/**",
             "a directory must be ignored with its subtree"
         );
-        let bare = err(&graph("\"!old\""));
-        assert_eq!(suggested(&bare), "old");
-        assert!(
-            bare.contains("needs `/**` to cover the files beneath it"),
-            "a bare name may be a directory: {bare}"
-        );
+        // `old**` stays inside one path segment, so it needs the reminder too.
+        for bare in ["\"!old\"", "\"!old**\""] {
+            let message = err(&graph(bare));
+            assert!(
+                message.contains("needs `/**` to cover the files beneath it"),
+                "a bare name may be a directory: {message}"
+            );
+        }
+        assert_eq!(suggested(&err(&graph("\"!old\""))), "old");
 
         // A remainder that is not a plain path glob gets the general advice,
         // not an entry: one that would be refused, fail to compile, match no
