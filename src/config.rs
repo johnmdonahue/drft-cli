@@ -5,6 +5,27 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+/// Refuse a config glob that starts with `!`. The glob library reads the `!` as
+/// a literal character, so the pattern matches only paths that begin with one —
+/// in practice nothing — while an author who knows `.gitignore` means negation.
+/// Loading it would drop the exclusion in silence. CLI selectors do not pass
+/// through here: this guards the lists a config declares, not every glob.
+fn reject_negated(key: &str, patterns: &[String], remedy: &str) -> Result<()> {
+    if let Some(pattern) = patterns.iter().find(|pattern| pattern.starts_with('!')) {
+        anyhow::bail!(
+            "`{key}` names \"{pattern}\", but drft globs have no negation: a leading `!` is a literal character, so the pattern matches only paths that start with `!`. {remedy}"
+        );
+    }
+    Ok(())
+}
+
+/// What to write instead of a negated `files` pattern.
+const NEGATED_FILES_REMEDY: &str =
+    "List only the paths to keep, or remove paths from the graph with the top-level `ignore`.";
+
+/// What to write instead of a negated `ignore` pattern.
+const NEGATED_IGNORE_REMEDY: &str = "Write the patterns so they match only the paths to exclude.";
+
 /// Compile a list of glob patterns into a GlobSet. Returns None if patterns is
 /// empty. Uses `literal_separator` so `*` matches a single path component and
 /// `**` matches across directory boundaries.
@@ -326,6 +347,7 @@ impl Config {
         let mut config = Self::defaults();
 
         if let Some(ignore) = raw.ignore {
+            reject_negated("ignore", &ignore, NEGATED_IGNORE_REMEDY)?;
             config.ignore = ignore;
         }
 
@@ -371,6 +393,9 @@ impl Config {
                         anyhow::bail!("`required_keys` in graph \"{name}\" names \"{key}\" twice");
                     }
                 }
+                if let Some(files) = &raw.files {
+                    reject_negated(&format!("graphs.{name}.files"), files, NEGATED_FILES_REMEDY)?;
+                }
                 config.graphs.insert(
                     name,
                     GraphConfig {
@@ -386,6 +411,7 @@ impl Config {
         if let Some(raw_rules) = raw.rules {
             // The global rule-ignore applies to every rule, including ones with
             // no explicit entry below.
+            reject_negated("rules.ignore", &raw_rules.ignore, NEGATED_IGNORE_REMEDY)?;
             config.rule_ignore = compile_globs(&raw_rules.ignore)
                 .context("failed to compile [rules].ignore globs")?;
             for (name, value) in raw_rules.rules {
@@ -403,6 +429,11 @@ impl Config {
                                 "failed to parse {source}: unknown field `{key}` in rules.{name}, expected {RULE_TABLE_FIELDS}"
                             );
                         }
+                        reject_negated(
+                            &format!("rules.{name}.ignore"),
+                            &ignore,
+                            NEGATED_IGNORE_REMEDY,
+                        )?;
                         RuleConfig::new(severity, ignore)
                             .with_context(|| format!("invalid globs in rules.{name}"))?
                     }
@@ -669,6 +700,61 @@ mod tests {
         assert!(config.is_rule_ignored("unresolved-edge", "vendor/x.md"));
         // It does not touch paths outside the group.
         assert!(!config.is_rule_ignored("stale-node", "yours.md"));
+    }
+
+    #[test]
+    fn a_negated_glob_is_a_config_error_in_every_list() {
+        // A leading `!` reads as negation to anyone who knows `.gitignore`, and
+        // as a literal character to the glob library, so it would load and
+        // match nothing. Each list a config declares refuses it, naming itself.
+        let cases = [
+            (
+                "ignore = [\"!keep/**\"]\n",
+                "`ignore`",
+                "only the paths to exclude",
+            ),
+            (
+                "[graphs.docs]\nparser = \"markdown\"\nfiles = [\"**/*.md\", \"!archive/**\"]\n",
+                "`graphs.docs.files`",
+                "List only the paths to keep",
+            ),
+            (
+                "[rules]\nignore = [\"!keep/**\"]\n",
+                "`rules.ignore`",
+                "only the paths to exclude",
+            ),
+            (
+                "[rules.detached-node]\nseverity = \"warn\"\nignore = [\"!keep/**\"]\n",
+                "`rules.detached-node.ignore`",
+                "only the paths to exclude",
+            ),
+        ];
+        for (content, key, remedy) in cases {
+            let dir = TempDir::new().unwrap();
+            fs::write(config_path(dir.path()), content).unwrap();
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(err.contains(key), "key not named for {content:?}: {err}");
+            assert!(
+                err.contains("\"!"),
+                "pattern not named for {content:?}: {err}"
+            );
+            assert!(
+                err.contains(remedy),
+                "remedy missing for {content:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bang_after_the_first_character_still_loads() {
+        // Only a leading `!` reads as negation; `[!x]` is a glob character class.
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            "ignore = [\"tmp/[!a]*\"]\n[graphs.docs]\nparser = \"markdown\"\nfiles = [\"docs/[!_]*.md\"]\n",
+        )
+        .unwrap();
+        Config::load(dir.path()).unwrap();
     }
 
     #[test]

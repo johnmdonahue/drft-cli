@@ -73,6 +73,8 @@ In a native Jujutsu repository without a Git working tree, repository `.gitignor
 
 Run `drft config --show-ignores` to list the repository `.gitignore` files drft consults and confirm which source classes are enabled. Add `--format json` for structured output. The command only reads configuration and ignore policy; it does not build the graph or update `.drft/lock.toml`.
 
+Config globs have no negation. A pattern starting with `!` in `ignore`, a graph's `files`, or a rule's `ignore` is a config error, because the glob library would read the `!` as a literal character and the pattern would match only paths that start with one. Write each list so it matches only what it names; to keep a directory out of a graph's `files`, list the directories to keep or remove it from the walk with `ignore`.
+
 This top-level `ignore` is a **discovery** filter: matching paths never become nodes, so nothing links to them and nothing is validated against them. To keep files in the graph (so your links to them resolve and stay drift-tracked) but skip _validating_ them, use the rule-level `ignore` instead — see [rules](rules/README.md).
 
 ## graphs
