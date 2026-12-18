@@ -109,8 +109,29 @@ fn unknown_keys(block: &Map<String, Value>, closed: &[&str]) -> Option<String> {
     (!unknown.is_empty()).then(|| quoted(unknown.into_iter()))
 }
 
+/// Join key names for a message, each in backticks. A name that is empty or
+/// holds a backtick is written as a JSON string instead, so ``"a`, `b"``, one
+/// key, never reads as the two keys `a` and `b`.
 fn quoted<'a>(keys: impl Iterator<Item = &'a str>) -> String {
-    keys.map(|key| format!("`{key}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    keys.map(|key| {
+        if key.is_empty() || key.contains('`') {
+            serde_json::to_string(key).expect("a string serializes")
+        } else {
+            format!("`{key}`")
+        }
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn a_key_holding_a_backtick_cannot_read_as_two_keys() {
+        assert_eq!(quoted(["a`, `b"].into_iter()), r#""a`, `b""#);
+        assert_eq!(quoted(["a", "b"].into_iter()), "`a`, `b`");
+        assert_eq!(quoted([""].into_iter()), r#""""#);
+    }
 }

@@ -606,7 +606,7 @@ fn subsumption_does_not_downgrade_a_more_severe_finding() {
     assert!(stdout.contains("error[new-edge]"), "{stdout}");
 }
 
-/// Both new rule names are registered as built-in, so configuring them takes
+/// The newer rule names are registered as built-in, so configuring them takes
 /// effect and does not warn as unknown.
 ///
 /// Without this, dropping a name from the registry gives a false
