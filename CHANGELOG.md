@@ -2,6 +2,12 @@
 
 All notable changes to drft are documented here.
 
+## 0.27.0 (2026-12-18)
+
+### Added
+
+- **Each frontmatter edge occurrence records the key path that produced it** (#223). Frontmatter occurrences in `edges` and `graph`, and frontmatter links in `impact`'s JSON, carry `key_path`: the path from the block's root to the value, as a JSON array of mapping keys and sequence indices, the form jq's `getpath` takes. It addresses the value in the declaring node's metadata for the same graph, and a prefix of it addresses the entry holding the value's siblings. Two keys naming one target are now separate occurrences, including two on one line, which had merged into one. `impact`'s text output and markdown occurrences are unchanged. `docs/parsers/frontmatter.md` § Link types describes the path and the one case where it can miss: a key that is itself a list or mapping, whose JSON text matches another key in the same mapping.
+
 ## 0.26.0 (2026-12-16)
 
 ### Changed
