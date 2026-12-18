@@ -1,6 +1,6 @@
 [package]
 name = "drft-cli"
-version = "0.27.0"
+version = "0.28.0"
 categories = ["command-line-utilities", "development-tools"]
 edition = "2024"
 keywords = ["graph", "linter", "dependency-graph", "structural-integrity"]
