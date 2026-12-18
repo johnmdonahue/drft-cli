@@ -123,7 +123,7 @@ Keys are matched literally against the keys the node's metadata records: `meta.o
 - `allowed_keys = []` allows only the required keys, or none at all when nothing is required.
 - A file with no frontmatter block declares no keys, so it raises no `unknown-key`. Nor does a block that is not valid YAML, or a file whose bytes are not UTF-8; those raise `unreadable-frontmatter` or `unreadable-text` instead.
 
-Without `allowed_keys` the set stays open, and a file may carry any key. Keys are matched literally, as `required_keys` matches them. A YAML merge key is not expanded: `<<: *defaults` declares a key named `<<`, which a closed set must allow like any other. An empty or repeated entry is a config error, and it applies to the `frontmatter` parser only.
+Without `allowed_keys` the set stays open, and a file may carry any key. Keys are matched literally, as `required_keys` matches them. A YAML merge key is not expanded: `<<: *defaults` declares a key named `<<`, which a closed set must allow like any other, as it must the key holding the anchor. An empty or repeated entry is a config error. Like `required_keys`, `allowed_keys` applies to the `frontmatter` parser only.
 
 These are the only accepted keys. Any other key is a config error naming the key and the accepted set. A graph table that parses is read as a graph that works, so an option drft does not support fails loudly rather than being silently discarded.
 
