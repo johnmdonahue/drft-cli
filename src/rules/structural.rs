@@ -239,11 +239,11 @@ fn wrong_base_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<String> 
 
 /// A target written with a leading `/` is never resolved from the graph root:
 /// joining it to the declaring file's directory yields an absolute filesystem
-/// path, which no node has. A repository renderer reads the same link as
-/// root-relative, so the link works for a reader and fails here without a word
-/// about why. Say so, and give the declaring-file-relative spelling when the
-/// root-relative reading names a node, or say it names nothing either, which
-/// makes the link broken for a reader too. A `//` prefix is a protocol-relative URL
+/// path, which names no node. A repository renderer reads the same link as
+/// root-relative, so it can work for a reader and fail here without a word about
+/// why. Say so, and give the declaring-file-relative spelling when the
+/// root-relative reading names a node, or say that it names nothing in the graph
+/// either. A `//` prefix is a protocol-relative URL
 /// to a renderer, not a root path, so it gets the explanation alone; path
 /// normalization folds it into the target's single `/`, and only the link's
 /// `raw` spelling still shows it.
@@ -258,7 +258,11 @@ fn leading_slash_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<Strin
         return Some(explanation);
     }
     if graph.nodes.get(rooted).is_some_and(Node::is_resolved) {
-        let suggestion = crate::util::relative_from(&edge.source, rooted);
+        // The declaring file's own directory has no components left to write.
+        let suggestion = match crate::util::relative_from(&edge.source, rooted) {
+            empty if empty.is_empty() => "./".to_string(),
+            suggestion => suggestion,
+        };
         Some(format!("{explanation} (did you mean `{suggestion}`?)"))
     } else {
         Some(format!(
@@ -438,6 +442,36 @@ mod tests {
                 "for {raw}"
             );
         }
+    }
+
+    #[test]
+    fn a_leading_slash_to_the_declaring_directory_suggests_dot_slash() {
+        // `/docs/` from `docs/guide.md` names the file's own directory, which
+        // has no relative components to write; an empty link names nothing.
+        let mut fs = Graph::labeled("fs");
+        fs.set_node("docs/guide.md", fs_node());
+        fs.set_node(
+            "docs",
+            Node::new(json!({ "type": "directory" }).as_object().unwrap().clone()),
+        );
+        let links = [crate::parsers::Link {
+            target: "/docs/".into(),
+            line: Some(3),
+            key_path: Vec::new(),
+        }];
+        let mut parsed = Graph::labeled("markdown");
+        for edge in
+            crate::builders::link_edges("docs/guide.md", &links, crate::builders::LinkPolicy::Body)
+        {
+            parsed.add_edge(edge);
+        }
+        let composed = compose(&GraphSet::new(vec![fs, parsed]));
+        let cause = evaluate(&composed, &[crate::model::namespace("markdown")])
+            .into_iter()
+            .find(|f| f.name == "unresolved-edge")
+            .and_then(|f| f.cause)
+            .expect("a cause");
+        assert!(cause.ends_with("(did you mean `./`?)"), "got: {cause}");
     }
 
     #[test]
