@@ -14,6 +14,19 @@ pub mod slug;
 pub struct Link {
     pub target: String,
     pub line: Option<usize>,
+    /// Where a frontmatter value sits in its block, from the root to the value.
+    /// Empty for a body link, which has no key.
+    pub key_path: Vec<KeyStep>,
+}
+
+/// One step of a frontmatter key path: a mapping key, spelled as the node's
+/// metadata spells it, or a sequence index. Serialized untagged, so a path is a
+/// JSON array of strings and integers — the form jq's `getpath` takes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum KeyStep {
+    Key(String),
+    Index(usize),
 }
 
 /// Something a parser recognized and could not read, named so a rule can report

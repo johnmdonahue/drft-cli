@@ -297,14 +297,17 @@ mod tests {
             crate::parsers::Link {
                 target: "./config.md".into(),
                 line: Some(3),
+                key_path: Vec::new(),
             },
             crate::parsers::Link {
                 target: "config.md".into(),
                 line: Some(5),
+                key_path: Vec::new(),
             },
             crate::parsers::Link {
                 target: "config.md".into(),
                 line: Some(8),
+                key_path: Vec::new(),
             },
         ];
         let mut markdown = Graph::labeled("markdown");
@@ -702,6 +705,7 @@ mod tests {
         let links = [crate::parsers::Link {
             target: "we\nird.md".into(),
             line: Some(2),
+            key_path: Vec::new(),
         }];
         let mut markdown = Graph::labeled("markdown");
         for edge in

@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{Edge, Graph};
+use crate::parsers::KeyStep;
 
 /// Adjacency: a path mapped to the edges that touch it on one side.
 type Adjacency<'a> = HashMap<&'a str, Vec<&'a Edge>>;
@@ -68,6 +69,9 @@ pub struct ImpactLink {
     /// has none. Text renders it; JSON already carries it inside `written`.
     #[serde(skip)]
     pub fragment: Option<String>,
+    /// Where a frontmatter value sits in its block; empty for a body link.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub key_path: Vec<KeyStep>,
 }
 
 impl ImpactEdge {
@@ -89,6 +93,10 @@ impl ImpactEdge {
                         .map(|line| line as usize),
                     written: format!("{base}{}", fragment.unwrap_or("")),
                     fragment: fragment.map(str::to_string),
+                    key_path: occurrence
+                        .get("key_path")
+                        .and_then(|path| serde_json::from_value(path.clone()).ok())
+                        .unwrap_or_default(),
                 }
             })
             .collect();
@@ -798,6 +806,32 @@ mod tests {
         assert_eq!(
             written,
             vec![(Some(3), "./dep.md#usage"), (Some(8), "dep.md")]
+        );
+    }
+
+    #[test]
+    fn a_frontmatter_link_carries_its_key_path() {
+        // Two keys name dep.md on line 2. Each link keeps its own path, so the
+        // relation reaches the reader, and the pair does not dedup into one.
+        let mut g = Graph::labeled("composed");
+        g.set_node("dependent.md", fs_node());
+        g.set_node("dep.md", fs_node());
+        let mut meta = Metadata::new();
+        meta.insert(
+            "@meta".into(),
+            json!({ "occurrences": [
+                { "line": 2, "key_path": ["rel", "see_also"] },
+                { "line": 2, "key_path": ["rel", "depends_on"] }
+            ] }),
+        );
+        g.add_edge(Edge::with_metadata("dependent.md", "dep.md", meta));
+        let impacted = compute(&g, &["dep.md".into()], Direction::Inbound, None);
+        assert_eq!(
+            serde_json::to_value(&impacted[0].edges[0].links).unwrap(),
+            json!([
+                { "line": 2, "written": "dep.md", "key_path": ["rel", "depends_on"] },
+                { "line": 2, "written": "dep.md", "key_path": ["rel", "see_also"] }
+            ])
         );
     }
 

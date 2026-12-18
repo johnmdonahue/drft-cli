@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Scalar, Yaml, YamlData, YamlLoader};
 use saphyr_parser::{Event, Parser as YamlParser, Span, SpannedEventReceiver};
 
-use super::{Diagnostic, Link, ParseResult, Parser};
+use super::{Diagnostic, KeyStep, Link, ParseResult, Parser};
 
 /// Whether the character at `i` opens a new line **as the YAML parser counts
 /// them**.
@@ -143,16 +143,17 @@ impl FrontmatterParser {
         let mut candidates = Vec::new();
         let wanted: std::collections::HashSet<&str> =
             self.edge_keys.iter().map(String::as_str).collect();
-        collect_scoped(root, &wanted, &mut candidates);
+        collect_scoped(root, &wanted, &mut Vec::new(), &mut candidates);
         candidates
             .into_iter()
             // Every string reachable through a declared key is an edge. The key is
             // the whole of the signal, so nothing here asks what a value looks
             // like — one that resolves to nothing becomes an edge that resolves to
             // nothing, and `unresolved-edge` says so.
-            .map(|(target, line)| Link {
-                target,
-                line: Some(source_line_in(lines, line)),
+            .map(|candidate| Link {
+                target: candidate.target,
+                line: Some(source_line_in(lines, candidate.line)),
+                key_path: candidate.key_path,
             })
             .collect()
     }
@@ -484,23 +485,47 @@ fn frontmatter_block(content: &str) -> Option<&str> {
 /// already numbered the way the file is: saphyr breaks on a lone `\r` and a file's
 /// lines are counted by `\n` alone.
 ///
-/// Mirrors the metadata walk but keeps only strings.
-fn collect_links(node: &MarkedYaml, out: &mut Vec<(String, usize)>) {
+/// Mirrors the metadata walk but keeps only strings, each with the path that
+/// reached it. `path` holds the steps from the block's root to `node`.
+fn collect_links(node: &MarkedYaml, path: &mut Vec<KeyStep>, out: &mut Vec<Candidate>) {
     match &node.data {
-        YamlData::Value(Scalar::String(s)) => out.push((s.to_string(), node.span.start.line())),
+        YamlData::Value(Scalar::String(s)) => out.push(Candidate {
+            target: s.to_string(),
+            line: node.span.start.line(),
+            key_path: path.clone(),
+        }),
         YamlData::Sequence(items) => {
-            for item in items {
-                collect_links(item, out);
+            for (index, item) in items.iter().enumerate() {
+                path.push(KeyStep::Index(index));
+                collect_links(item, path, out);
+                path.pop();
             }
         }
         YamlData::Mapping(map) => {
-            for (_key, value) in map {
-                collect_links(value, out);
+            for (key, value) in map {
+                path.push(key_step(key));
+                collect_links(value, path, out);
+                path.pop();
             }
         }
-        YamlData::Tagged(_, inner) => collect_links(inner, out),
+        YamlData::Tagged(_, inner) => collect_links(inner, path, out),
         _ => {}
     }
+}
+
+/// A string value reached through a declared key, before its line is mapped
+/// back to the file.
+struct Candidate {
+    target: String,
+    /// The line within the block, as the YAML parser counts it.
+    line: usize,
+    key_path: Vec<KeyStep>,
+}
+
+/// A mapping key as a path step, spelled as [`json_key`] spells it for the
+/// metadata, so a key path always addresses a value in the node's metadata.
+fn key_step(key: &MarkedYaml) -> KeyStep {
+    KeyStep::Key(json_key(key).unwrap_or_default())
 }
 
 /// Collect scalars reachable only through one of `keys`. A matched key hands its
@@ -511,25 +536,30 @@ fn collect_links(node: &MarkedYaml, out: &mut Vec<(String, usize)>) {
 fn collect_scoped(
     node: &MarkedYaml,
     keys: &std::collections::HashSet<&str>,
-    out: &mut Vec<(String, usize)>,
+    path: &mut Vec<KeyStep>,
+    out: &mut Vec<Candidate>,
 ) {
     match &node.data {
         YamlData::Sequence(items) => {
-            for item in items {
-                collect_scoped(item, keys, out);
+            for (index, item) in items.iter().enumerate() {
+                path.push(KeyStep::Index(index));
+                collect_scoped(item, keys, path, out);
+                path.pop();
             }
         }
         YamlData::Mapping(map) => {
             for (key, value) in map {
+                path.push(key_step(key));
                 match &key.data {
                     YamlData::Value(Scalar::String(k)) if keys.contains(k.as_ref()) => {
-                        collect_links(value, out)
+                        collect_links(value, path, out)
                     }
-                    _ => collect_scoped(value, keys, out),
+                    _ => collect_scoped(value, keys, path, out),
                 }
+                path.pop();
             }
         }
-        YamlData::Tagged(_, inner) => collect_scoped(inner, keys, out),
+        YamlData::Tagged(_, inner) => collect_scoped(inner, keys, path, out),
         _ => {}
     }
 }
@@ -1026,6 +1056,79 @@ mod tests {
             .into_iter()
             .map(|l| l.target)
             .collect()
+    }
+
+    /// Parse with the given edge keys, returning each target with its key path.
+    fn keyed(content: &str, edge_keys: &[&str]) -> Vec<(String, Vec<KeyStep>)> {
+        let parser = FrontmatterParser {
+            file_filter: None,
+            edge_keys: edge_keys.iter().map(|k| k.to_string()).collect(),
+        };
+        parser
+            .parse("doc.md", content)
+            .links
+            .into_iter()
+            .map(|l| (l.target, l.key_path))
+            .collect()
+    }
+
+    fn key(name: &str) -> KeyStep {
+        KeyStep::Key(name.into())
+    }
+
+    #[test]
+    fn a_key_path_runs_from_the_root_to_the_value() {
+        // Two keys naming one target on one line, a list, a list of mappings,
+        // and a nested mapping under a matched key: each value keeps the path
+        // that tells its relation apart from the others.
+        let content = "---\nsources: [a.md]\nrel: {sources: b.md, see_also: b.md}\nreviews:\n  - subject: c.md\n    verdict: approved\nmeta:\n  sources:\n    build: [d.md]\n---\n";
+        assert_eq!(
+            keyed(content, &["sources", "see_also", "subject"]),
+            vec![
+                ("a.md".into(), vec![key("sources"), KeyStep::Index(0)]),
+                ("b.md".into(), vec![key("rel"), key("sources")]),
+                ("b.md".into(), vec![key("rel"), key("see_also")]),
+                (
+                    "c.md".into(),
+                    vec![key("reviews"), KeyStep::Index(0), key("subject")]
+                ),
+                (
+                    "d.md".into(),
+                    vec![key("meta"), key("sources"), key("build"), KeyStep::Index(0)]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_path_addresses_its_value_in_the_metadata() {
+        // A consumer reads the path off an occurrence and looks the value up in
+        // the node's metadata, so each step must be the key as the metadata
+        // spells it. `01` is the integer 1 there, a tag is dropped, and a quoted
+        // key loses its quotes; a path built from the written text would miss.
+        let content = "---\n\"quoted\": [a.md]\n01: {sources: b.md}\nwrap: !!map {sources: !!str c.md}\n---\n";
+        let parser = FrontmatterParser {
+            file_filter: None,
+            edge_keys: vec!["quoted".into(), "sources".into()],
+        };
+        let result = parser.parse("doc.md", content);
+        let metadata = result.metadata.unwrap();
+        assert_eq!(result.links.len(), 3);
+        for link in result.links {
+            let found = link
+                .key_path
+                .iter()
+                .try_fold(&metadata, |value, step| match step {
+                    KeyStep::Key(name) => value.get(name.as_str()),
+                    KeyStep::Index(index) => value.get(*index),
+                });
+            assert_eq!(
+                found.and_then(serde_json::Value::as_str),
+                Some(link.target.as_str()),
+                "{:?}",
+                link.key_path
+            );
+        }
     }
 
     #[test]
