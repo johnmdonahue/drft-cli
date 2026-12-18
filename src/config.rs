@@ -28,20 +28,26 @@ fn reject_negated(source: &str, key: &str, patterns: &[String], remedy: Remedy) 
 /// What to write instead of a negated `files` pattern. The author most likely
 /// meant to exclude what follows the `!`, and the top-level `ignore` is the
 /// config key that removes paths from every graph, so the remedy names an entry
-/// for it, written as TOML so it can be pasted. It suggests only a remainder
-/// that compiles as a glob and is written like a config path; anything else
-/// gets the general advice. The walk skips a matched directory without pruning
-/// beneath it, so `archive/` becomes `archive/**`, and any other suggestion not
-/// ending in `/**` carries the reminder, since a bare `archive` cannot be told
-/// from a file name.
+/// for it. It suggests an entry only for a plain path glob: path segments of
+/// letters, digits, `-`, `_`, `.`, and `*`, none of them `.` or `..`. That keeps
+/// the entry valid as TOML and inside a backtick span, keeps it a glob, and
+/// keeps it a root-relative path the walk can match; anything else gets the
+/// general advice rather than an entry that would need its own review. The walk
+/// skips a matched directory without pruning beneath it, so `archive/` becomes
+/// `archive/**`, and a suggestion not ending in `**` carries a reminder, since a
+/// bare `archive` cannot be told from a file name.
 fn files_remedy(rest: &str, has_ignore: bool) -> String {
     let keep = "to drop them from this graph only, list the paths it keeps instead";
-    let usable = !rest.is_empty()
-        && !rest.starts_with(['!', '/'])
-        && GlobBuilder::new(rest)
-            .literal_separator(true)
-            .build()
-            .is_ok();
+    let body = rest.strip_suffix('/').unwrap_or(rest);
+    let usable = !body.is_empty()
+        && body.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.*".contains(c))
+        });
     if !usable {
         return format!(
             "To drop paths from every graph, name them in the top-level `ignore`; {keep}."
@@ -52,7 +58,7 @@ fn files_remedy(rest: &str, has_ignore: bool) -> String {
     } else {
         rest.to_string()
     };
-    let directory = if glob.ends_with("/**") {
+    let directory = if glob.ends_with("**") {
         ""
     } else {
         " A pattern naming a directory needs `/**` to cover the files beneath it."
@@ -792,8 +798,9 @@ mod tests {
             fs::write(config_path(dir.path()), content).unwrap();
             let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
             assert!(err.contains(key), "key not named for {content:?}: {err}");
+            let source = format!("{}: ", config_path(dir.path()).display());
             assert!(
-                err.contains("config.toml: "),
+                err.contains(&source),
                 "source not named for {content:?}: {err}"
             );
             assert!(
@@ -840,8 +847,6 @@ mod tests {
             "old/**",
             "a directory must be ignored with its subtree"
         );
-        assert_eq!(suggested(&err(&graph("'!a\"b/**'"))), "a\"b/**");
-
         let bare = err(&graph("\"!old\""));
         assert_eq!(suggested(&bare), "old");
         assert!(
@@ -849,9 +854,20 @@ mod tests {
             "a bare name may be a directory: {bare}"
         );
 
-        // A remainder that would be refused, fail to compile, or match no
-        // root-relative path gets the general advice, not an entry.
-        for refused in ["\"!\"", "\"!!old/**\"", "\"![old\"", "\"!/old/**\""] {
+        // A remainder that is not a plain path glob gets the general advice,
+        // not an entry: one that would be refused, fail to compile, match no
+        // root-relative path, break TOML or the backtick span, or hide a
+        // directory inside an alternation.
+        for refused in [
+            "\"!\"",
+            "\"!!old/**\"",
+            "\"![old\"",
+            "\"!/old/**\"",
+            "\"!docs/../old/*.md\"",
+            "'!a\"b/**'",
+            "'!draft`copy.md'",
+            "\"!{old/,draft.md}\"",
+        ] {
             let message = err(&graph(refused));
             assert!(
                 !message.contains("`ignore = ["),
