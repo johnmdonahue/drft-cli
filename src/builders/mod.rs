@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn values_under_different_keys_on_one_line_stay_two_occurrences() {
-        // `rel: {depends_on: b.md, see_also: b.md}`: same target, same line. The
+        // `rel: [{depends_on: b.md, see_also: b.md}]`: same target, same line. The
         // key path is all that separates them, and dropping either one loses a
         // relation the author declared.
         let keyed = |name: &str| Link {
@@ -183,6 +183,7 @@ mod tests {
             line: Some(2),
             key_path: vec![
                 crate::parsers::KeyStep::Key("rel".into()),
+                crate::parsers::KeyStep::Index(0),
                 crate::parsers::KeyStep::Key(name.into()),
             ],
         };
@@ -195,8 +196,8 @@ mod tests {
         assert_eq!(
             edges[0].metadata["occurrences"],
             json!([
-                { "line": 2, "key_path": ["rel", "depends_on"] },
-                { "line": 2, "key_path": ["rel", "see_also"] }
+                { "line": 2, "key_path": ["rel", 0, "depends_on"] },
+                { "line": 2, "key_path": ["rel", 0, "see_also"] }
             ])
         );
     }
