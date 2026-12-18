@@ -242,7 +242,8 @@ fn wrong_base_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<String> 
 /// path, which no node has. A repository renderer reads the same link as
 /// root-relative, so the link works for a reader and fails here without a word
 /// about why. Say so, and give the declaring-file-relative spelling when the
-/// root-relative reading names a node. A `//` prefix is a protocol-relative URL
+/// root-relative reading names a node, or say it names nothing either, which
+/// makes the link broken for a reader too. A `//` prefix is a protocol-relative URL
 /// to a renderer, not a root path, so it gets the explanation alone; path
 /// normalization folds it into the target's single `/`, and only the link's
 /// `raw` spelling still shows it.
@@ -253,14 +254,16 @@ fn leading_slash_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<Strin
         edge.target
     );
     let protocol_relative = edge.raw_links().iter().any(|raw| raw.starts_with("//"));
-    if !rooted.is_empty()
-        && !protocol_relative
-        && graph.nodes.get(rooted).is_some_and(Node::is_resolved)
-    {
+    if rooted.is_empty() || protocol_relative {
+        return Some(explanation);
+    }
+    if graph.nodes.get(rooted).is_some_and(Node::is_resolved) {
         let suggestion = crate::util::relative_from(&edge.source, rooted);
         Some(format!("{explanation} (did you mean `{suggestion}`?)"))
     } else {
-        Some(explanation)
+        Some(format!(
+            "{explanation}, and nothing in the graph is at `{rooted}` either"
+        ))
     }
 }
 
@@ -457,13 +460,13 @@ mod tests {
     #[test]
     fn a_leading_slash_to_nothing_still_says_why() {
         // Nothing answers to the root-relative reading either, so there is no
-        // spelling to suggest, but the slash is still the reason it can never
-        // resolve as written.
+        // spelling to suggest, and saying so tells a broken link apart from one
+        // only written in a style drft does not read.
         assert_eq!(
             leading_slash_finding(&[], "/data/gone.md", crate::builders::LinkPolicy::Body)
                 .as_deref(),
             Some(
-                "`/data/gone.md` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file"
+                "`/data/gone.md` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file, and nothing in the graph is at `data/gone.md` either"
             )
         );
     }

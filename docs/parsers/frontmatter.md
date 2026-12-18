@@ -87,7 +87,7 @@ warn[unresolved-edge]: docs/taxonomy.md:3 → docs/synthetic-repo/package-a/src/
   cause: `synthetic-repo/package-a/src/lib.rs` on line 3 resolves from the graph root, but paths resolve relative to the declaring file (did you mean `../synthetic-repo/package-a/src/lib.rs`?)
 ```
 
-The `cause` is withheld for paths written `./` or `../` — those are relative by intent, so a same-named file at the root is a coincidence rather than the mistake. A path starting with `/` is never read from the graph root; its `cause` says so, and gives the relative spelling when the root-relative reading names a node.
+The `cause` is withheld for paths written `./` or `../` — those are relative by intent, so a same-named file at the root is a coincidence rather than the mistake. A path starting with `/` is never read from the graph root; its `cause` says so, and gives the relative spelling when the root-relative reading names a node, or says it names nothing either.
 
 Frontmatter that cannot be read completely as a YAML mapping contributes no edges or metadata, and raises `unreadable-frontmatter` naming the file. drft is not a YAML linter and does not say which construct failed — only that a block it recognized could not be read, which is what separates a file that declares nothing from one whose declarations were dropped.
 
