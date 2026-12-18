@@ -5,6 +5,83 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+/// Refuse a config glob that starts with `!`. The glob library reads the `!` as
+/// a literal character, so the pattern matches only paths that begin with one,
+/// while an author who knows `.gitignore` means negation. Loading it would
+/// silently lose what the `!` was meant to do. CLI selectors do not pass
+/// through here: this guards the lists a config declares, not every glob.
+fn reject_negated(source: &str, key: &str, patterns: &[String], remedy: Remedy) -> Result<()> {
+    if let Some(pattern) = patterns.iter().find(|pattern| pattern.starts_with('!')) {
+        let remedy = match remedy {
+            Remedy::Files { has_ignore } => files_remedy(&pattern[1..], has_ignore),
+            Remedy::Ignore => {
+                "Write the patterns so they match only the paths to exclude.".to_string()
+            }
+        };
+        anyhow::bail!(
+            "{source}: `{key}` names \"{pattern}\", but drft globs have no negation: a leading `!` is a literal character, so the pattern matches only paths that start with `!`. {remedy}"
+        );
+    }
+    Ok(())
+}
+
+/// What to write instead of a negated `files` pattern. The author most likely
+/// meant to exclude what follows the `!`, and the top-level `ignore` is the
+/// config key that removes paths from every graph, so the remedy names an entry
+/// for it. It suggests an entry only for a plain path glob: path segments of
+/// letters, digits, `-`, `_`, `.`, and `*`, none of them `.` or `..`. That keeps
+/// the entry valid as TOML and inside a backtick span, keeps it a glob, and
+/// keeps it a root-relative path the walk can match; anything else gets the
+/// general advice rather than an entry that would need its own review. The walk
+/// skips a matched directory without pruning beneath it, so `archive/` becomes
+/// `archive/**`, and a suggestion not ending in `/**` carries a reminder, since
+/// a bare `archive` cannot be told from a file name.
+fn files_remedy(rest: &str, has_ignore: bool) -> String {
+    let keep = "to drop them from this graph only, list the paths it keeps instead";
+    let body = rest.strip_suffix('/').unwrap_or(rest);
+    let usable = !body.is_empty()
+        && body.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.*".contains(c))
+        });
+    if !usable {
+        return format!(
+            "To drop paths from every graph, name them in the top-level `ignore`; {keep}."
+        );
+    }
+    let glob = if rest.ends_with('/') {
+        format!("{rest}**")
+    } else {
+        rest.to_string()
+    };
+    let directory = if glob.ends_with("/**") {
+        ""
+    } else {
+        " A pattern naming a directory needs `/**` to cover the files beneath it."
+    };
+    let quoted = toml::Value::String(glob).to_string();
+    let entry = if has_ignore {
+        format!("add {quoted} to the top-level `ignore`")
+    } else {
+        format!("add `ignore = [{quoted}]` at the top level, above any `[table]` header")
+    };
+    format!("To drop those paths from every graph, {entry}; {keep}.{directory}")
+}
+
+/// Which list a negated pattern sat in, which decides what to write instead.
+#[derive(Clone, Copy)]
+enum Remedy {
+    /// A graph's `files`: the author meant to exclude, so point at `ignore`,
+    /// which the config may already declare.
+    Files { has_ignore: bool },
+    /// An `ignore` list: the author meant to keep, so narrow the patterns.
+    Ignore,
+}
+
 /// Compile a list of glob patterns into a GlobSet. Returns None if patterns is
 /// empty. Uses `literal_separator` so `*` matches a single path component and
 /// `**` matches across directory boundaries.
@@ -325,7 +402,9 @@ impl Config {
 
         let mut config = Self::defaults();
 
+        let has_ignore = raw.ignore.is_some();
         if let Some(ignore) = raw.ignore {
+            reject_negated(source, "ignore", &ignore, Remedy::Ignore)?;
             config.ignore = ignore;
         }
 
@@ -371,6 +450,14 @@ impl Config {
                         anyhow::bail!("`required_keys` in graph \"{name}\" names \"{key}\" twice");
                     }
                 }
+                if let Some(files) = &raw.files {
+                    reject_negated(
+                        source,
+                        &format!("graphs.{name}.files"),
+                        files,
+                        Remedy::Files { has_ignore },
+                    )?;
+                }
                 config.graphs.insert(
                     name,
                     GraphConfig {
@@ -386,6 +473,7 @@ impl Config {
         if let Some(raw_rules) = raw.rules {
             // The global rule-ignore applies to every rule, including ones with
             // no explicit entry below.
+            reject_negated(source, "rules.ignore", &raw_rules.ignore, Remedy::Ignore)?;
             config.rule_ignore = compile_globs(&raw_rules.ignore)
                 .context("failed to compile [rules].ignore globs")?;
             for (name, value) in raw_rules.rules {
@@ -403,6 +491,12 @@ impl Config {
                                 "failed to parse {source}: unknown field `{key}` in rules.{name}, expected {RULE_TABLE_FIELDS}"
                             );
                         }
+                        reject_negated(
+                            source,
+                            &format!("rules.{name}.ignore"),
+                            &ignore,
+                            Remedy::Ignore,
+                        )?;
                         RuleConfig::new(severity, ignore)
                             .with_context(|| format!("invalid globs in rules.{name}"))?
                     }
@@ -669,6 +763,133 @@ mod tests {
         assert!(config.is_rule_ignored("unresolved-edge", "vendor/x.md"));
         // It does not touch paths outside the group.
         assert!(!config.is_rule_ignored("stale-node", "yours.md"));
+    }
+
+    #[test]
+    fn a_negated_glob_is_a_config_error_in_every_list() {
+        // A leading `!` reads as negation to anyone who knows `.gitignore`, and
+        // as a literal character to the glob library, so it would load and
+        // exclude nothing it was meant to. Each list a config declares refuses
+        // it, naming itself.
+        let cases = [
+            (
+                "ignore = [\"!keep/**\"]\n",
+                "`ignore`",
+                "only the paths to exclude",
+            ),
+            (
+                "[graphs.docs]\nparser = \"markdown\"\nfiles = [\"**/*.md\", \"!old/**\"]\n",
+                "`graphs.docs.files`",
+                "add `ignore = [\"old/**\"]` at the top level",
+            ),
+            (
+                "[rules]\nignore = [\"!keep/**\"]\n",
+                "`rules.ignore`",
+                "only the paths to exclude",
+            ),
+            (
+                "[rules.detached-node]\nseverity = \"warn\"\nignore = [\"!keep/**\"]\n",
+                "`rules.detached-node.ignore`",
+                "only the paths to exclude",
+            ),
+        ];
+        for (content, key, remedy) in cases {
+            let dir = TempDir::new().unwrap();
+            fs::write(config_path(dir.path()), content).unwrap();
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(err.contains(key), "key not named for {content:?}: {err}");
+            let source = format!("{}: ", config_path(dir.path()).display());
+            assert!(
+                err.contains(&source),
+                "source not named for {content:?}: {err}"
+            );
+            assert!(
+                err.contains("\"!"),
+                "pattern not named for {content:?}: {err}"
+            );
+            assert!(
+                err.contains(remedy),
+                "remedy missing for {content:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_negated_files_pattern_suggests_an_ignore_entry_that_works() {
+        // The suggestion is pasted as written, so it has to be valid TOML, fit
+        // a config that already has `ignore`, and exclude what the author meant.
+        let err = |content: &str| {
+            let dir = TempDir::new().unwrap();
+            fs::write(config_path(dir.path()), content).unwrap();
+            format!("{:#}", Config::load(dir.path()).unwrap_err())
+        };
+        let graph =
+            |files: &str| format!("[graphs.docs]\nparser = \"markdown\"\nfiles = [{files}]\n");
+
+        let existing = err(&format!(
+            "ignore = [\"vendor/**\"]\n{}",
+            graph("\"!old/**\"")
+        ));
+        assert!(
+            existing.contains("add \"old/**\" to the top-level `ignore`"),
+            "an existing ignore must be extended, not redeclared: {existing}"
+        );
+
+        // The entry between the backticks, read back the way a pasted line is.
+        let suggested = |message: &str| -> String {
+            let start = message.find("`ignore = [").expect("an entry is suggested") + 1;
+            let end = start + message[start..].find('`').unwrap();
+            let value: toml::Table = toml::from_str(&message[start..end]).unwrap();
+            value["ignore"][0].as_str().unwrap().to_string()
+        };
+        assert_eq!(
+            suggested(&err(&graph("\"!old/\""))),
+            "old/**",
+            "a directory must be ignored with its subtree"
+        );
+        // `old**` stays inside one path segment, so it needs the reminder too.
+        for bare in ["\"!old\"", "\"!old**\""] {
+            let message = err(&graph(bare));
+            assert!(
+                message.contains("needs `/**` to cover the files beneath it"),
+                "a bare name may be a directory: {message}"
+            );
+        }
+        assert_eq!(suggested(&err(&graph("\"!old\""))), "old");
+
+        // A remainder that is not a plain path glob gets the general advice,
+        // not an entry: one that would be refused, fail to compile, match no
+        // root-relative path, break TOML or the backtick span, or hide a
+        // directory inside an alternation.
+        for refused in [
+            "\"!\"",
+            "\"!!old/**\"",
+            "\"![old\"",
+            "\"!/old/**\"",
+            "\"!docs/../old/*.md\"",
+            "'!a\"b/**'",
+            "'!draft`copy.md'",
+            "\"!{old/,draft.md}\"",
+        ] {
+            let message = err(&graph(refused));
+            assert!(
+                !message.contains("`ignore = ["),
+                "no entry to suggest for {refused}: {message}"
+            );
+            assert!(message.contains("top-level `ignore`"), "got: {message}");
+        }
+    }
+
+    #[test]
+    fn a_bang_after_the_first_character_still_loads() {
+        // Only a leading `!` reads as negation; `[!x]` is a glob character class.
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            "ignore = [\"tmp/[!a]*\"]\n[graphs.docs]\nparser = \"markdown\"\nfiles = [\"docs/[!_]*.md\"]\n",
+        )
+        .unwrap();
+        Config::load(dir.path()).unwrap();
     }
 
     #[test]
