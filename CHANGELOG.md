@@ -2,6 +2,17 @@
 
 All notable changes to drft are documented here.
 
+## 0.29.0 (2026-12-18)
+
+### Added
+
+- **A frontmatter graph can close its key set** (#231, closes #114). With `allowed_keys` declared, a file in the graph's scope may carry only the keys listed there or in `required_keys`, and each file carrying any other top-level key raises the new `unknown-key` rule, which names those keys, the graph, and the keys it allows. A key may appear in both lists. Without `allowed_keys` the set stays open, so existing configs check as before. Only top-level keys are checked, `edge_keys` does not allow a key, and a YAML merge key is recorded as a key named `<<`.
+
+### Changed
+
+- **`missing-key` writes a key name that is empty or holds a backtick as a JSON string** (#231), as `unknown-key` does, so one such key never reads as two in a message.
+- **`drft guide impact` and `docs/reading.md` say how to follow only some graphs or edge keys** (#230): pass a narrower configuration with `--config`, which limits the traversal and not just the output.
+
 ## 0.28.0 (2026-12-18)
 
 ### Breaking changes
