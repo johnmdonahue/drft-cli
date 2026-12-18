@@ -49,7 +49,7 @@ A completed impact read exits 0 even when a diagnostic has severity `error`. Rea
 
 ## Selectors
 
-Every read verb takes the same positional selector, matched against node keys — the same vocabulary as `.drft/config.toml`'s `files` and `ignore`. A selector is one of:
+Every read verb takes the same positional selector, matched against node keys — the same vocabulary as `.drft/config.toml`'s `files` and `ignore`, except that a leading `!` is a config error there and a literal character in a selector. A selector is one of:
 
 - An **exact path** — `docs/config.md` — resolving to that node.
 - A **bare directory** — `docs/` — standing for its recursive subtree.
