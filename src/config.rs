@@ -7,9 +7,9 @@ use std::path::Path;
 
 /// Refuse a config glob that starts with `!`. The glob library reads the `!` as
 /// a literal character, so the pattern matches only paths that begin with one,
-/// while an author who knows `.gitignore` means negation. Loading it would drop
-/// the intended exclusion in silence. CLI selectors do not pass through here:
-/// this guards the lists a config declares, not every glob.
+/// while an author who knows `.gitignore` means negation. Loading it would
+/// silently lose what the `!` was meant to do. CLI selectors do not pass
+/// through here: this guards the lists a config declares, not every glob.
 fn reject_negated(source: &str, key: &str, patterns: &[String], remedy: Remedy) -> Result<()> {
     if let Some(pattern) = patterns.iter().find(|pattern| pattern.starts_with('!')) {
         let remedy = match remedy {
@@ -25,15 +25,24 @@ fn reject_negated(source: &str, key: &str, patterns: &[String], remedy: Remedy) 
     Ok(())
 }
 
-/// What to write instead of a negated `files` pattern. The author meant to
-/// exclude what follows the `!`, and the top-level `ignore` is the only
-/// exclusion drft has, so the remedy names the entry that does it, written as
-/// TOML so it can be pasted. The walk skips a matched directory without
-/// pruning beneath it, so `archive/` becomes `archive/**`. A remainder that
-/// names nothing, or that would itself be refused, gets no suggestion.
+/// What to write instead of a negated `files` pattern. The author most likely
+/// meant to exclude what follows the `!`, and the top-level `ignore` is the
+/// config key that removes paths from every graph, so the remedy names an entry
+/// for it, written as TOML so it can be pasted. It suggests only a remainder
+/// that compiles as a glob and is written like a config path; anything else
+/// gets the general advice. The walk skips a matched directory without pruning
+/// beneath it, so `archive/` becomes `archive/**`, and any other suggestion not
+/// ending in `/**` carries the reminder, since a bare `archive` cannot be told
+/// from a file name.
 fn files_remedy(rest: &str, has_ignore: bool) -> String {
     let keep = "to drop them from this graph only, list the paths it keeps instead";
-    if rest.is_empty() || rest.starts_with('!') {
+    let usable = !rest.is_empty()
+        && !rest.starts_with(['!', '/'])
+        && GlobBuilder::new(rest)
+            .literal_separator(true)
+            .build()
+            .is_ok();
+    if !usable {
         return format!(
             "To drop paths from every graph, name them in the top-level `ignore`; {keep}."
         );
@@ -43,16 +52,18 @@ fn files_remedy(rest: &str, has_ignore: bool) -> String {
     } else {
         rest.to_string()
     };
-    let quoted = toml::Value::String(glob).to_string();
-    if has_ignore {
-        format!(
-            "To drop those paths from every graph, add {quoted} to the top-level `ignore`; {keep}."
-        )
+    let directory = if glob.ends_with("/**") {
+        ""
     } else {
-        format!(
-            "To drop those paths from every graph, add `ignore = [{quoted}]` before the first table; {keep}."
-        )
-    }
+        " A pattern naming a directory needs `/**` to cover the files beneath it."
+    };
+    let quoted = toml::Value::String(glob).to_string();
+    let entry = if has_ignore {
+        format!("add {quoted} to the top-level `ignore`")
+    } else {
+        format!("add `ignore = [{quoted}]` at the top level, above any `[table]` header")
+    };
+    format!("To drop those paths from every graph, {entry}; {keep}.{directory}")
 }
 
 /// Which list a negated pattern sat in, which decides what to write instead.
@@ -763,7 +774,7 @@ mod tests {
             (
                 "[graphs.docs]\nparser = \"markdown\"\nfiles = [\"**/*.md\", \"!old/**\"]\n",
                 "`graphs.docs.files`",
-                "add `ignore = [\"old/**\"]` before the first table",
+                "add `ignore = [\"old/**\"]` at the top level",
             ),
             (
                 "[rules]\nignore = [\"!keep/**\"]\n",
@@ -781,6 +792,10 @@ mod tests {
             fs::write(config_path(dir.path()), content).unwrap();
             let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
             assert!(err.contains(key), "key not named for {content:?}: {err}");
+            assert!(
+                err.contains("config.toml: "),
+                "source not named for {content:?}: {err}"
+            );
             assert!(
                 err.contains("\"!"),
                 "pattern not named for {content:?}: {err}"
@@ -827,7 +842,16 @@ mod tests {
         );
         assert_eq!(suggested(&err(&graph("'!a\"b/**'"))), "a\"b/**");
 
-        for refused in ["\"!\"", "\"!!old/**\""] {
+        let bare = err(&graph("\"!old\""));
+        assert_eq!(suggested(&bare), "old");
+        assert!(
+            bare.contains("needs `/**` to cover the files beneath it"),
+            "a bare name may be a directory: {bare}"
+        );
+
+        // A remainder that would be refused, fail to compile, or match no
+        // root-relative path gets the general advice, not an entry.
+        for refused in ["\"!\"", "\"!!old/**\"", "\"![old\"", "\"!/old/**\""] {
             let message = err(&graph(refused));
             assert!(
                 !message.contains("`ignore = ["),
