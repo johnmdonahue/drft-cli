@@ -119,6 +119,7 @@ Keys are matched literally against the keys the node's metadata records: `meta.o
 
 - A key may appear in both lists, so `allowed_keys` can name the whole set.
 - An allowed key may be absent, and holds any value when present. Keys nested inside it are not checked.
+- `edge_keys` does not allow a key. A top-level key that yields edges must be in one of the two lists too, or a file carrying it raises `unknown-key` while its edges are still built. An edge key that appears only nested inside an allowed key needs no entry.
 - `allowed_keys = []` allows only the required keys, or none at all when nothing is required.
 - A file with no frontmatter block declares no keys, so it raises nothing; a block that cannot be read raises `unreadable-frontmatter` or `unreadable-text` instead.
 
