@@ -36,7 +36,7 @@ pub enum LinkPolicy {
 
 /// Resolve one discovered link into its edge target plus the **occurrence**
 /// metadata recording how the author wrote it: `line`, the fragment-qualified
-/// `link`, and the literal `raw` text.
+/// `link`, the literal `raw` text, and, for a frontmatter value, `key_path`.
 ///
 /// Returns `None` only where there is no target to name: an empty or
 /// whitespace-only value, and — under [`LinkPolicy::Body`] — an anchor-only one.
@@ -92,6 +92,10 @@ fn occurrence(source: &str, link: &Link, policy: LinkPolicy) -> Option<(String, 
     let mut occurrence = Metadata::new();
     if let Some(line) = link.line {
         occurrence.insert("line".into(), Value::from(line as u64));
+    }
+    if !link.key_path.is_empty() {
+        let path = serde_json::to_value(&link.key_path).expect("a key path serializes");
+        occurrence.insert("key_path".into(), path);
     }
     if let Some(frag) = fragment {
         occurrence.insert("link".into(), Value::String(format!("{target}{frag}")));
@@ -160,12 +164,42 @@ mod tests {
         Link {
             target: target.into(),
             line,
+            key_path: Vec::new(),
         }
     }
 
     /// The single edge `link_edges` produces for one link, for the resolution tests.
     fn one(source: &str, target: &str) -> Option<Edge> {
         link_edges(source, &[link(target, Some(1))], LinkPolicy::Body).pop()
+    }
+
+    #[test]
+    fn values_under_different_keys_on_one_line_stay_two_occurrences() {
+        // `rel: [{depends_on: b.md, see_also: b.md}]`: same target, same line. The
+        // key path is all that separates them, and dropping either one loses a
+        // relation the author declared.
+        let keyed = |name: &str| Link {
+            target: "b.md".into(),
+            line: Some(2),
+            key_path: vec![
+                crate::parsers::KeyStep::Key("rel".into()),
+                crate::parsers::KeyStep::Index(0),
+                crate::parsers::KeyStep::Key(name.into()),
+            ],
+        };
+        let edges = link_edges(
+            "a.md",
+            &[keyed("depends_on"), keyed("see_also")],
+            LinkPolicy::Declared,
+        );
+        assert_eq!(edges.len(), 1);
+        assert_eq!(
+            edges[0].metadata["occurrences"],
+            json!([
+                { "line": 2, "key_path": ["rel", 0, "depends_on"] },
+                { "line": 2, "key_path": ["rel", 0, "see_also"] }
+            ])
+        );
     }
 
     #[test]

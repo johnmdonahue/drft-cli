@@ -151,6 +151,7 @@ fn extract(content: &str) -> (Vec<Link>, Vec<String>) {
                         links.push(Link {
                             target: link.to_string(),
                             line: Some(line_at(range.start, &newlines)),
+                            key_path: Vec::new(),
                         });
                     }
                 }
@@ -169,6 +170,7 @@ fn extract(content: &str) -> (Vec<Link>, Vec<String>) {
                     links.push(Link {
                         target: link.to_string(),
                         line: Some(line_at(range.start, &newlines)),
+                        key_path: Vec::new(),
                     });
                 }
             }
