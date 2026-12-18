@@ -288,6 +288,7 @@ mod tests {
                 files: vec!["*.md".into()],
                 edge_keys: vec!["sources".into()],
                 required_keys: Vec::new(),
+                allowed_keys: None,
             },
         );
         let mut hints = Hints::default();

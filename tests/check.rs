@@ -614,7 +614,7 @@ fn subsumption_does_not_downgrade_a_more_severe_finding() {
 /// something — and the severity still applies, so the output contradicts itself.
 #[test]
 fn the_new_rule_names_are_built_in() {
-    for rule in ["unlocked-node", "no-baseline", "missing-key"] {
+    for rule in ["unlocked-node", "no-baseline", "missing-key", "unknown-key"] {
         let dir = TempDir::new().unwrap();
         fs::write(
             common::config_path(dir.path()),
