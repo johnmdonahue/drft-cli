@@ -72,7 +72,9 @@ pub fn evaluate_edges(
             )
             .with_target(&edge.target)
             .with_lines(edge.lines());
-            if let Some(cause) = wrong_base_cause(graph, edge) {
+            if let Some(cause) =
+                wrong_base_cause(graph, edge).or_else(|| leading_slash_cause(graph, edge))
+            {
                 finding = finding.with_cause(cause);
             }
             findings.push(finding);
@@ -196,10 +198,11 @@ fn case_mismatch_cause(anchors: &[&str], fragment: &str, decoded: &str) -> Optio
 /// declaring file reads as a typo — the reported target is a path the author
 /// never wrote. Name the cause when the literal text resolves from the root.
 ///
-/// Gated on the raw text carrying no explicit `./`, `../` or `/` prefix: those
-/// are unambiguously relative by intent, so a root file of the same name is a
-/// coincidence rather than the mistake. That leaves the bare-path case, where a
-/// hit is all but certainly a wrong base.
+/// Gated on the raw text carrying no explicit `./`, `../` or `/` prefix. The
+/// first two are relative by intent, so a root file of the same name is a
+/// coincidence rather than the mistake. A leading `/` has its own cause,
+/// [`leading_slash_cause`]. That leaves the bare-path case, where a hit is all
+/// but certainly a wrong base.
 fn wrong_base_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<String> {
     // Preserve the established spelling choice: raw links are sorted and
     // deduplicated. Occurrences then recover every line carrying that spelling.
@@ -232,6 +235,33 @@ fn wrong_base_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<String> 
     Some(format!(
         "`{raw}`{location} resolves from the graph root, but paths resolve relative to the declaring file (did you mean `{suggestion}`?)"
     ))
+}
+
+/// A target written with a leading `/` is never resolved from the graph root:
+/// joining it to the declaring file's directory yields an absolute filesystem
+/// path, which no node has. A repository renderer reads the same link as
+/// root-relative, so the link works for a reader and fails here without a word
+/// about why. Say so, and give the declaring-file-relative spelling when the
+/// root-relative reading names a node. A `//` prefix is a protocol-relative URL
+/// to a renderer, not a root path, so it gets the explanation alone; path
+/// normalization folds it into the target's single `/`, and only the link's
+/// `raw` spelling still shows it.
+fn leading_slash_cause(graph: &Graph, edge: &crate::model::Edge) -> Option<String> {
+    let rooted = edge.target.strip_prefix('/')?;
+    let explanation = format!(
+        "`{}` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file",
+        edge.target
+    );
+    let protocol_relative = edge.raw_links().iter().any(|raw| raw.starts_with("//"));
+    if !rooted.is_empty()
+        && !protocol_relative
+        && graph.nodes.get(rooted).is_some_and(Node::is_resolved)
+    {
+        let suggestion = crate::util::relative_from(&edge.source, rooted);
+        Some(format!("{explanation} (did you mean `{suggestion}`?)"))
+    } else {
+        Some(explanation)
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +382,89 @@ mod tests {
         assert_eq!(
             cause,
             "`synthetic-repo/package-a/src/lib.rs` resolves from the graph root, but paths resolve relative to the declaring file (did you mean `../synthetic-repo/package-a/src/lib.rs`?)"
+        );
+    }
+
+    /// The cause on the one `unresolved-edge` built from `raw` in `docs/guide.md`,
+    /// through the builder the parsers use, with `files` as the graph's nodes.
+    fn leading_slash_finding(
+        files: &[&str],
+        raw: &str,
+        policy: crate::builders::LinkPolicy,
+    ) -> Option<String> {
+        let mut fs = Graph::labeled("fs");
+        fs.set_node("docs/guide.md", fs_node());
+        for f in files {
+            fs.set_node(*f, fs_node());
+        }
+        let links = [crate::parsers::Link {
+            target: raw.into(),
+            line: Some(3),
+            key_path: Vec::new(),
+        }];
+        let mut parsed = Graph::labeled("markdown");
+        for edge in crate::builders::link_edges("docs/guide.md", &links, policy) {
+            parsed.add_edge(edge);
+        }
+        let composed = compose(&GraphSet::new(vec![fs, parsed]));
+        evaluate(&composed, &[crate::model::namespace("markdown")])
+            .into_iter()
+            .find(|f| f.name == "unresolved-edge")
+            .expect("a leading slash never resolves")
+            .cause
+    }
+
+    #[test]
+    fn a_leading_slash_names_why_it_does_not_resolve() {
+        // A repository renderer reads `/data/registry.md` from the repository
+        // root; drft joins it as an absolute path. Both parsers build the edge
+        // the same way, and a fragment does not change the cause.
+        for (raw, policy) in [
+            ("/data/registry.md", crate::builders::LinkPolicy::Body),
+            (
+                "/data/registry.md#fields",
+                crate::builders::LinkPolicy::Body,
+            ),
+            ("/data/registry.md", crate::builders::LinkPolicy::Declared),
+        ] {
+            assert_eq!(
+                leading_slash_finding(&["data/registry.md"], raw, policy).as_deref(),
+                Some(
+                    "`/data/registry.md` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file (did you mean `../data/registry.md`?)"
+                ),
+                "for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_protocol_relative_link_gets_no_root_suggestion() {
+        // `//host/x.md` names another host to a renderer. Normalization folds it
+        // to `/host/x.md`, which a root file could answer to by coincidence.
+        assert_eq!(
+            leading_slash_finding(
+                &["host/x.md"],
+                "//host/x.md",
+                crate::builders::LinkPolicy::Body
+            )
+            .as_deref(),
+            Some(
+                "`/host/x.md` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file"
+            )
+        );
+    }
+
+    #[test]
+    fn a_leading_slash_to_nothing_still_says_why() {
+        // Nothing answers to the root-relative reading either, so there is no
+        // spelling to suggest, but the slash is still the reason it can never
+        // resolve as written.
+        assert_eq!(
+            leading_slash_finding(&[], "/data/gone.md", crate::builders::LinkPolicy::Body)
+                .as_deref(),
+            Some(
+                "`/data/gone.md` starts with `/`, which drft does not read as the graph root: paths resolve relative to the declaring file"
+            )
         );
     }
 
