@@ -2,6 +2,16 @@
 
 All notable changes to drft are documented here.
 
+## 0.28.0 (2026-12-18)
+
+### Breaking changes
+
+- **A config glob starting with `!` is a config error** (#227). drft's globs have no negation, so a pattern such as `!archive/**` in a graph's `files` read the `!` as a literal character, matched only paths starting with one, and loaded without a word. A leading `!` in the top-level `ignore`, a graph's `files`, `[rules] ignore`, or a rule's own `ignore` now exits 2. The error names the config file (or `<stdin>`), the key, and the pattern. For a `files` pattern written as a plain path glob, it gives the top-level `ignore` entry that drops those paths from every graph: it extends an existing `ignore` instead of declaring a second one, and turns a directory such as `archive/` into `archive/**`. A `!` after the first character, as in `[!_]*.md`, is unaffected, and CLI selectors still read a leading `!` literally. `docs/config.md` states the rule.
+
+### Changed
+
+- **`unresolved-edge` says why a link starting with `/` never resolves** (#228). drft resolves a link or declared frontmatter value relative to the declaring file, so `/data/registry.md` became an absolute path that names no node, and the finding carried no cause, while a repository renderer reads the same link from the repository root. The finding now carries a cause saying a leading `/` is not read as the graph root. When the root-relative reading names a node, the cause suggests the declaring-file-relative spelling (`./` for the declaring file's own directory), to which the link's own `#fragment` still applies; otherwise it says nothing in the graph is at that path either. A protocol-relative `//` link gets the explanation alone. Resolution is unchanged. The cause appears in `check` and `impact`, in text and in JSON, so a result can reach an existing `--max-bytes` budget sooner, and the docs no longer call a leading `/` relative by intent.
+
 ## 0.27.0 (2026-12-18)
 
 ### Added
