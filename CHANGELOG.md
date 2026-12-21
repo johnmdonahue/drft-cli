@@ -2,6 +2,16 @@
 
 All notable changes to drft are documented here.
 
+## 0.30.0 (2026-12-21)
+
+### Breaking changes
+
+- **A graph declaring `files = []` is a config error** (#233). An empty `files` list compiled to no filter, so the graph parsed every regular file in the walk and `impact` reported `unparsed: 0`, while the docs gave `files` a markdown default and defined `unparsed` as files no graph's `files` globs match. Such a config now exits 2, from a project `.drft/config.toml`, `--config <path>` and `--config -` alike. The error names the config file (or `<stdin>`) and the graph's key, and says to list the globs the graph reads, `["**"]` for every file, or to omit `files` for the `**/*.md` default. To keep what an empty list used to read, write `files = ["**"]`. Omitting `files` is unchanged.
+
+### Changed
+
+- **Every failing path operand is named in one error** (#234). `nodes`, `edges`, `impact` and `lock` stopped at the first path operand that matched nothing, so a caller fixed one miss per call to learn the next. They now resolve every operand before failing, and the one error names each that failed, in the order given and separated by semicolons: every exact path or bare directory that matches nothing, and any invalid glob. Each part reads as that operand's error did alone. Two spellings that normalize to the same path under the graph root are named once. Exit status stays 2, nothing is written to stdout, and `lock` still writes nothing. A glob after a miss is now resolved too, so its `zero-match-selector` hint joins the error envelope. `impact` checks every argument before `-` reads stdin, wherever the `-` sits, so a mistyped argument fails at once instead of after the list on stdin closes.
+
 ## 0.29.0 (2026-12-18)
 
 ### Added
