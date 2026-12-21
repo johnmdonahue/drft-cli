@@ -91,13 +91,15 @@ parser = "frontmatter"
 files = ["**/*.md"]
 ```
 
-| Field           | Required | Default       | Description                                                             |
-| --------------- | -------- | ------------- | ----------------------------------------------------------------------- |
-| `parser`        | yes      | —             | How to interpret the files (see [parsers](parsers/README.md))           |
-| `files`         | no       | `["**/*.md"]` | Globs scoping which files the parser reads                              |
-| `edge_keys`     | no       | none          | `frontmatter` only — the frontmatter keys whose values yield edges      |
-| `required_keys` | no       | none          | `frontmatter` only — the top-level keys every file in scope must carry  |
-| `allowed_keys`  | no       | none          | `frontmatter` only — closes the key set: the keys a file may also carry |
+| Field           | Required | Default       | Description                                                                 |
+| --------------- | -------- | ------------- | --------------------------------------------------------------------------- |
+| `parser`        | yes      | —             | How to interpret the files (see [parsers](parsers/README.md))               |
+| `files`         | no       | `["**/*.md"]` | Globs scoping which files the parser reads; an empty list is a config error |
+| `edge_keys`     | no       | none          | `frontmatter` only — the frontmatter keys whose values yield edges          |
+| `required_keys` | no       | none          | `frontmatter` only — the top-level keys every file in scope must carry      |
+| `allowed_keys`  | no       | none          | `frontmatter` only — closes the key set: the keys a file may also carry     |
+
+`files = []` exits 2 with a config error naming the graph, because an empty list names no file. List the globs the graph reads, `["**"]` for every file, or omit `files` for the markdown default. drft does not check that a non-empty list matches any file.
 
 `edge_keys` names what the graph tracks: every string value reachable through one of those keys is an edge, and every other field is node metadata. drft never decides whether a value looks like a path, so a value naming nothing that resolves raises `unresolved-edge` rather than disappearing.
 
