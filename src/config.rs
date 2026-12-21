@@ -469,6 +469,14 @@ impl Config {
                 }
                 let required_keys = raw.required_keys.unwrap_or_default();
                 if let Some(files) = &raw.files {
+                    // An empty list names no file, so the graph could parse
+                    // nothing; read as "no filter" it would parse every file
+                    // instead. Neither is a graph an author means to declare.
+                    if files.is_empty() {
+                        anyhow::bail!(
+                            "{source}: `graphs.{name}.files` is empty, so the graph would parse no file. List the globs it should read (`[\"**\"]` reads every file), or omit `files` to read `{DEFAULT_FILES}`."
+                        );
+                    }
                     reject_negated(
                         source,
                         &format!("graphs.{name}.files"),
@@ -829,6 +837,34 @@ mod tests {
             assert!(
                 err.contains(remedy),
                 "remedy missing for {content:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_files_list_is_a_config_error() {
+        // Omitting `files` defaults it to markdown; an explicit empty list is
+        // refused rather than read as every file or as none, in a project
+        // config and a named one alike.
+        let content = "[graphs.docs]\nparser = \"markdown\"\nfiles = []\n";
+        let dir = TempDir::new().unwrap();
+        fs::write(config_path(dir.path()), content).unwrap();
+        let project = format!("{:#}", Config::load(dir.path()).unwrap_err());
+        let named = format!(
+            "{:#}",
+            Config::from_explicit(content, "<stdin>").unwrap_err()
+        );
+        for (err, source) in [
+            (project, config_path(dir.path()).display().to_string()),
+            (named, "<stdin>".to_string()),
+        ] {
+            assert!(
+                err.starts_with(&format!("{source}: `graphs.docs.files` is empty")),
+                "source or key not named: {err}"
+            );
+            assert!(
+                err.contains("(`[\"**\"]` reads every file), or omit `files` to read `**/*.md`"),
+                "remedy missing: {err}"
             );
         }
     }
