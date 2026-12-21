@@ -286,7 +286,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             record.success_document = result("lock-result", ResultShape::Lock);
             record.boundary = vec![
                 "Never widen an empty scoped lock.",
-                "Resolves the complete batch before writing.",
+                "Resolves the complete batch before writing; one error names every operand that matches nothing.",
                 "Concurrent locks take turns on macOS and Linux; a run that finds .drft still held after 30 seconds exits without writing.",
                 "On macOS and Linux, refuses to replace an entry another run wrote during this run unless this run's own entry is provably current.",
                 "Refuses a scoped merge into an unreadable baseline.",
@@ -327,7 +327,7 @@ fn operational(command: &Commands, example: &'static str) -> Operational {
             record.success_document = result("impact-result", ResultShape::Impact);
             record.reads.push(".drft/lock.toml");
             record.boundary = vec![
-                "No .md fallback, directory expansion, subtree expansion, or glob expansion. A seed is a node or a path current edges still target, such as a deleted file; any other argument exits 2.",
+                "No .md fallback, directory expansion, subtree expansion, or glob expansion. A seed is a node or a path current edges still target, such as a deleted file; any other argument exits 2, and one error names every such argument.",
                 "`-` reads seed paths from stdin, newline- or NUL-separated, resolved like arguments. Each listed path that is not a seed is skipped and named in an unmatched-stdin-path hint; an empty list raises no-stdin-paths. With Git, `git diff --no-renames --name-only --relative -z <rev>` lists both names of a rename.",
                 "Traversal follows every configured graph and edge key. To follow only some, pass a narrower configuration with the global config control, `--config <path>` or `--config -` on stdin, declaring just those graphs, files, and edge_keys; a walked file no declared graph's files globs match then counts as unparsed.",
                 "Each impacted node lists every edge between it and a node one hop nearer the seeds, with each link's line and destination as its parser read it, and in JSON a frontmatter value's key path. A seed one hop from another seed in the walked direction is reported at depth 1 with seed set: inbound, a seed linking another seed; outbound, a seed another seed links; both ways, either.",
@@ -444,7 +444,7 @@ fn projection(record: &mut Operational, edges: bool) {
         result("nodes-result", ResultShape::Nodes)
     };
     record.boundary = vec![
-        "An exact miss fails; a glob or field miss may return an empty result.",
+        "An exact miss fails, and one error names every selector that fails to resolve; a glob or field miss may return an empty result.",
         "Unknown namespaces fail.",
         "Never widen an empty scope.",
     ];

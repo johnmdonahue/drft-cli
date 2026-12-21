@@ -171,11 +171,20 @@ fn scoped_lock_writes_nothing_when_a_path_is_unresolvable() {
             "lock",
             "a.md",
             "typo.md",
+            "other.md",
+            "./typo.md",
         ])
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2), "unresolvable path exits 2");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line
+            == "error: node not found: \"typo.md\" — no such path under the graph root; \
+                node not found: \"other.md\" — no such path under the graph root"),
+        "every unresolvable path is named once, in order, got: {stderr}"
+    );
     let stdout = check(dir.path());
     assert!(
         stdout.contains("stale-node]: a.md"),
