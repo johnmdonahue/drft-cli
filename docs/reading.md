@@ -63,7 +63,7 @@ Selector expansion is a reader affordance only. Writers like `drft lock` stay ex
 
 `drft nodes` and `drft edges` require at least one selector or an explicit `--all`. A missing selector errors in every environment, so an empty shell expansion cannot turn a scoped read into the whole graph. You may combine `--all` with `--namespace` and `--field`, but not with a selector. `drft lock` uses the same explicit spelling because the whole-graph form makes a durable claim that every node was reviewed.
 
-An exact path that matches nothing is a likely typo: the command errors (exit 2). So does a bare directory that is not a node. The error suggests a close node when one exists. Otherwise, where the filesystem settles it, the error adds one of three facts:
+An exact path that matches nothing is a likely typo: the command errors (exit 2) and writes no result. So does a bare directory that is not a node. Given several operands, drft resolves them all before failing: the one error names every exact path and bare directory that matches nothing, and any invalid glob, in the order given. Two spellings that normalize to the same path under the graph root are named once. `impact` holds its seed arguments, and `lock` its paths, to the same rule. For each miss, the error suggests a close node when one exists. Otherwise, where the filesystem settles it, it adds one of three facts:
 
 - no such path under the graph root;
 - it resolves outside the graph root;

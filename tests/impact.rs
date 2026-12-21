@@ -355,6 +355,77 @@ fn impact_missing_path_suggests_suffix_match() {
     );
 }
 
+/// Every seed argument that is neither a node nor a link target is named in the
+/// one error, once each and with its own suggestion, and no result is written.
+#[test]
+fn impact_names_every_missing_seed_in_one_error() {
+    let dir = TempDir::new().unwrap();
+    fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
+    fs::write(dir.path().join("index.md"), "[setup](setup.md)").unwrap();
+    fs::write(dir.path().join("setup.md"), "# Setup").unwrap();
+
+    let output = drft_bin()
+        .args([
+            "-C",
+            dir.path().to_str().unwrap(),
+            "impact",
+            "ghost.md",
+            "setup.md",
+            "index",
+            "./ghost.md",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "a result was written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line
+            == "error: node not found: \"ghost.md\" — no such path under the graph root; \
+                node not found: \"index\" — did you mean \"index.md\"?"),
+        "got: {stderr}"
+    );
+}
+
+/// A missing seed argument fails before `-` reads stdin, even when it comes
+/// after the `-`, so a list that never closes cannot hold up an error the
+/// arguments already settle.
+#[test]
+fn impact_fails_on_a_missing_argument_without_waiting_for_stdin() {
+    let dir = TempDir::new().unwrap();
+    fs::write(common::config_path(dir.path()), common::DEFAULT_CONFIG).unwrap();
+    fs::write(dir.path().join("setup.md"), "# Setup").unwrap();
+
+    let mut child = drft_bin()
+        .args([
+            "-C",
+            dir.path().to_str().unwrap(),
+            "impact",
+            "-",
+            "ghost.md",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Hold stdin open for the whole wait.
+    let _stdin = child.stdin.take();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("impact waited for stdin before reporting a missing argument");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(2));
+}
+
 /// An ambiguous bare filename (same name under multiple dirs) lists the matches
 /// rather than confidently suggesting an arbitrary one.
 #[test]

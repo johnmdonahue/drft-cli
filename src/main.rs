@@ -130,6 +130,62 @@ fn attach_hints(
 #[error("stdout reader closed")]
 struct ClosedStdout;
 
+/// A path operand that names no node. `node` is the graph key the operand
+/// normalizes to, or the operand as written when it has none, so two spellings
+/// of one path are one miss.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct NotFound {
+    node: String,
+    message: String,
+}
+
+/// Resolve every operand in order before reporting any failure, so one error
+/// names each operand that failed rather than only the first: a caller who
+/// passed several learns everything to fix in one call.
+fn resolve_each<T>(results: impl IntoIterator<Item = Result<T>>) -> Result<Vec<T>> {
+    let mut resolved = Vec::new();
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(value) => resolved.push(value),
+            Err(error) => errors.push(error),
+        }
+    }
+    match operand_error(errors) {
+        Some(error) => Err(error),
+        None => Ok(resolved),
+    }
+}
+
+/// One error for every operand that failed, each in the words it would have
+/// alone, in operand order. A path given twice, however spelled, is one mistake
+/// and is named once. A lone failure is returned as it was.
+fn operand_error(errors: Vec<anyhow::Error>) -> Option<anyhow::Error> {
+    let mut named: Vec<String> = Vec::new();
+    let mut errors: Vec<anyhow::Error> = errors
+        .into_iter()
+        .filter(|error| match error.downcast_ref::<NotFound>() {
+            Some(miss) if named.contains(&miss.node) => false,
+            Some(miss) => {
+                named.push(miss.node.clone());
+                true
+            }
+            None => true,
+        })
+        .collect();
+    match errors.len() {
+        0 | 1 => errors.pop(),
+        _ => Some(anyhow::anyhow!(
+            errors
+                .iter()
+                .map(|error| format!("{error:#}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 struct OutputBudgetExceeded {
@@ -923,10 +979,11 @@ fn run_lock(
     // reviewed and drops the rest without saying so, which is worse than failing.
     // A path resolves against the graph or, when its file is gone, against the
     // lockfile — so a deleted node can be named to clear its `removed-node` finding.
-    let nodes = paths
-        .iter()
-        .map(|p| resolve_lock_node(&composed, &existing, graph_root, p, hints))
-        .collect::<Result<Vec<_>>>()?;
+    let nodes = resolve_each(
+        paths
+            .iter()
+            .map(|p| resolve_lock_node(&composed, &existing, graph_root, p, hints)),
+    )?;
 
     // A directory is a graph node, but not a lockable one: it has no content hash
     // and no outbound edges. Refuse a no-op directory lock before changing any
@@ -1147,7 +1204,7 @@ fn not_found_error<'a>(
     graph_root: &Path,
     path: &str,
     exact: Option<&str>,
-) -> anyhow::Error {
+) -> NotFound {
     let mut needles = exact.into_iter().map(str::to_owned).collect::<Vec<_>>();
     if Path::new(path).extension().is_none()
         && let Some(exact) = exact
@@ -1170,16 +1227,16 @@ fn not_found_error<'a>(
         .collect();
     matches.sort();
     matches.dedup();
-    match matches.as_slice() {
+    let message = match matches.as_slice() {
         [] => match Absence::of(graph_root, path, exact) {
-            Some(absence) => anyhow::anyhow!(
+            Some(absence) => format!(
                 "node not found: \"{}\" — {}",
                 drft::util::one_line(path),
                 absence.describe()
             ),
-            None => anyhow::anyhow!("node not found: \"{}\"", drft::util::one_line(path)),
+            None => format!("node not found: \"{}\"", drft::util::one_line(path)),
         },
-        [hit] => anyhow::anyhow!(
+        [hit] => format!(
             "node not found: \"{}\" — did you mean \"{}\"?",
             drft::util::one_line(path),
             drft::util::one_line(hit)
@@ -1195,12 +1252,16 @@ fn not_found_error<'a>(
             } else {
                 String::new()
             };
-            anyhow::anyhow!(
+            format!(
                 "node not found: \"{}\" — multiple matches: {}{more}",
                 drft::util::one_line(path),
                 shown.join(", ")
             )
         }
+    };
+    NotFound {
+        node: exact.unwrap_or(path).to_owned(),
+        message,
     }
 }
 
@@ -1361,7 +1422,8 @@ fn zero_match_hint(composed: &drft::model::Graph, graph_root: &Path, selector: &
 /// target, such as a deleted file whose dependents are what the caller needs.
 ///
 /// An argument is held to the exact-path contract: anything else exits 2 with a
-/// suggestion, so a typo never reads as a file with no dependents. `-` reads
+/// suggestion, so a typo never reads as a file with no dependents, and every such
+/// argument is named in the one error. `-` reads
 /// paths from stdin instead, newline-separated or NUL-separated, resolved against
 /// the start directory as arguments are. Those lists come from other tools, such
 /// as a VCS diff, and routinely name paths outside the graph, so an unmatched one
@@ -1378,19 +1440,31 @@ fn impact_seeds(
         graph_key(graph_root, path)
             .filter(|key| composed.nodes.contains_key(key) || targets.contains(key.as_str()))
     };
+    // Every argument is checked before stdin is read, so a mistyped argument
+    // fails at once rather than after the list on stdin closes.
+    let misses = paths
+        .iter()
+        .filter(|path| *path != "-" && seed_key(path).is_none())
+        .map(|path| {
+            not_found_error(
+                composed.nodes.keys(),
+                graph_root,
+                path,
+                graph_key(graph_root, path).as_deref(),
+            )
+            .into()
+        })
+        .collect();
+    if let Some(error) = operand_error(misses) {
+        return Err(error);
+    }
     let mut seeds: Vec<String> = Vec::new();
     let mut read_stdin = false;
     for path in paths {
         if path != "-" {
-            let key = seed_key(path).ok_or_else(|| {
-                not_found_error(
-                    composed.nodes.keys(),
-                    graph_root,
-                    path,
-                    graph_key(graph_root, path).as_deref(),
-                )
-            })?;
-            if !seeds.contains(&key) {
+            if let Some(key) = seed_key(path)
+                && !seeds.contains(&key)
+            {
                 seeds.push(key);
             }
             continue;
@@ -1570,7 +1644,8 @@ fn resolve_lock_node(
         graph_root,
         path,
         exact.as_deref(),
-    ))
+    )
+    .into())
 }
 
 /// Resolve `arg` (relative to the start directory, which is the graph root, or
@@ -2019,16 +2094,18 @@ fn resolve_selectors(
         return Ok(composed.nodes.keys().cloned().collect());
     }
 
-    let mut keys = std::collections::BTreeSet::new();
-    // Selectors dedupe, so their hints do too — a repeated selector is one
-    // mistake, and saying it twice reads as two.
+    // Selectors dedupe, so their hints and misses do too — a repeated selector is
+    // one mistake, and saying it twice reads as two.
     let mut seen = std::collections::BTreeSet::new();
-    for selector in selectors {
-        if !seen.insert(selector) {
-            continue;
-        }
-        keys.extend(resolve_selector(composed, graph_root, selector, hints)?);
-    }
+    let keys: std::collections::BTreeSet<String> = resolve_each(
+        selectors
+            .iter()
+            .filter(|selector| seen.insert(*selector))
+            .map(|selector| resolve_selector(composed, graph_root, selector, hints)),
+    )?
+    .into_iter()
+    .flatten()
+    .collect();
     Ok(keys.into_iter().collect())
 }
 
@@ -2098,7 +2175,8 @@ fn resolve_selector(
             graph_root,
             selector,
             prefix.as_deref(),
-        ));
+        )
+        .into());
     }
     // A real directory with nothing below it in the graph: a true empty result,
     // and the one case above that does not error. Say so rather than let it pass

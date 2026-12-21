@@ -302,6 +302,69 @@ fn missing_exact_path_errors() {
     assert!(stderr.contains("node not found"), "got: {stderr}");
 }
 
+/// Every failing selector is named in the one error, in the order given and once
+/// each however it is spelled, and nothing is written to stdout. Selectors after
+/// the first miss are still resolved: a later glob's zero-match hint joins the
+/// error, and a later invalid glob is reported beside the misses, not instead.
+#[test]
+fn every_exact_miss_is_named_in_one_error() {
+    let dir = fixture();
+    let root = dir.path().to_str().unwrap();
+    let selectors = [
+        "docs/",
+        "ghost.md",
+        "docs/a.md",
+        "zz/*.md",
+        "gone/",
+        "./ghost.md",
+        "[bad",
+    ];
+    let misses = "node not found: \"ghost.md\" — no such path under the graph root; \
+                  node not found: \"gone/\" — no such path under the graph root; ";
+    let named = |error: &str| {
+        error.starts_with(misses)
+            && error[misses.len()..].contains("[bad")
+            && !error[misses.len()..].contains("node not found")
+    };
+
+    for verb in ["nodes", "edges"] {
+        let output = drft_bin()
+            .args(["-C", root, verb])
+            .args(selectors)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{verb}");
+        assert!(output.stdout.is_empty(), "{verb} wrote a result");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.strip_prefix("error: ").is_some_and(named)),
+            "{verb}: {stderr}"
+        );
+
+        let output = drft_bin()
+            .args(["-C", root, "--format", "json", verb])
+            .args(selectors)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{verb} json");
+        assert!(output.stdout.is_empty(), "{verb} json wrote a result");
+        let envelope: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            named(envelope["error"].as_str().unwrap()),
+            "{verb} json: {envelope}"
+        );
+        let hints = envelope["hints"].as_array().unwrap();
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint["name"] == "zero-match-selector" && hint["locus"] == "zz/*.md"),
+            "{verb} json: the glob after a miss was not resolved: {envelope}"
+        );
+    }
+}
+
 /// A miss adds what the filesystem settles about its path (missing, outside the
 /// root, or present but not in the graph), so a caller need not list the
 /// directory to tell. Where the filesystem does not settle it, the miss says what
